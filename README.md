@@ -10,13 +10,9 @@ A lightweight sandboxing tool for enforcing filesystem and network restrictions 
 
 ## Installation
 
-The package is not on npm. Install a [release](https://github.com/sky-ai-eng/sandbox-runtime/releases)'s tarball:
-
 ```bash
-npm install -g https://github.com/sky-ai-eng/sandbox-runtime/releases/download/v<version>/sky-ai-eng-sandbox-runtime-<version>.tgz
+npm install -g @sky-ai-eng/sandbox-runtime
 ```
-
-Where this README runs `npx @sky-ai-eng/sandbox-runtime <command>`, the package has to be installed in the project already; with a global install, run `srt <command>` instead.
 
 ## Basic Usage
 

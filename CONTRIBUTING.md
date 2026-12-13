@@ -19,23 +19,11 @@ Versions continue the numbering the project had: the last release before the
 fork was 0.0.83, so the first release here is 0.0.84. A release's tag is
 `v<version>`.
 
-The package is not published to npm. The release workflow builds it with its
-native helpers and attaches two files to the GitHub release:
-
-- the tarball `npm pack` produces, `sky-ai-eng-sandbox-runtime-<version>.tgz`;
-- `<tarball>.integrity`, its digest in the form a lockfile's `integrity`
-  field takes.
-
-To install a release:
-
-```bash
-npm install https://github.com/sky-ai-eng/sandbox-runtime/releases/download/v<version>/sky-ai-eng-sandbox-runtime-<version>.tgz
-```
-
 To cut a release, set `version` in `package.json` and `package-lock.json` in a
 pull request, merge it, and publish a GitHub release whose tag is `v<version>`
-on that commit. The workflow refuses a tag that differs from the packed
-version.
+on that commit. The release workflow builds the package with its native
+helpers and publishes it to npm from the `npm` environment, with npm's trusted
+publishing: the repository holds no npm token.
 
 ## Changes in `anthropics/sandbox-runtime`
 
