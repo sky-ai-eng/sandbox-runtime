@@ -1,17 +1,17 @@
-# Anthropic Sandbox Runtime (srt)
+# Sandbox Runtime (srt)
 
 A lightweight sandboxing tool for enforcing filesystem and network restrictions on arbitrary processes at the OS level, without requiring a container.
 
 `srt` uses native OS sandboxing primitives (`sandbox-exec` on macOS, `bubblewrap` on Linux) and proxy-based network filtering. It can be used to sandbox the behaviour of agents, local MCP servers, bash commands and arbitrary processes.
 
-> **Beta Research Preview**
+> **About this project**
 >
-> The Sandbox Runtime is a research preview developed for [Claude Code](https://www.claude.com/product/claude-code) to enable safer AI agents. It's being made available as an early open source preview to help the broader ecosystem build more secure agentic systems. As this is an early research preview, APIs and configuration formats may evolve. We welcome feedback and contributions to make AI agents safer by default!
+> Anthropic developed the Sandbox Runtime for [Claude Code](https://www.claude.com/product/claude-code) and released it as an open source research preview. This repository began as a fork of [`anthropics/sandbox-runtime`](https://github.com/anthropics/sandbox-runtime) at its 0.0.83 release. That repository has merged no changes since November 2026, and this one continues the project on its own, as `@sky-ai-eng/sandbox-runtime`. APIs and configuration formats may still change. [CONTRIBUTING.md](CONTRIBUTING.md) says how it is released and how to contribute.
 
 ## Installation
 
 ```bash
-npm install -g @anthropic-ai/sandbox-runtime
+npm install -g @sky-ai-eng/sandbox-runtime
 ```
 
 ## Basic Usage
@@ -29,7 +29,7 @@ Connection blocked by network allowlist  # Request blocked
 # Filesystem restrictions
 $ srt "cat README.md"
 Running: cat README.md
-# Anthropic Sandb...  # Current directory access allowed
+# Sandbox Runtime...  # Current directory access allowed
 
 $ srt "cat ~/.ssh/id_rsa"
 Running: cat ~/.ssh/id_rsa
@@ -161,7 +161,7 @@ src/
 
 ### As a CLI tool
 
-The `srt` command (Anthropic Sandbox Runtime) wraps any command with security boundaries:
+The `srt` command (Sandbox Runtime) wraps any command with security boundaries:
 
 ```bash
 # Run a command in the sandbox
@@ -264,7 +264,7 @@ How srt reads the channel, and what it refuses:
 import {
   SandboxManager,
   type SandboxRuntimeConfig,
-} from '@anthropic-ai/sandbox-runtime'
+} from '@sky-ai-eng/sandbox-runtime'
 import { spawn } from 'child_process'
 
 // Define your sandbox configuration
@@ -386,10 +386,10 @@ No list applies while `network.httpProxyPort` names an external proxy: the wrap 
 
 ```typescript
 // Main sandbox manager
-export { SandboxManager } from '@anthropic-ai/sandbox-runtime'
+export { SandboxManager } from '@sky-ai-eng/sandbox-runtime'
 
 // Violation tracking
-export { SandboxViolationStore } from '@anthropic-ai/sandbox-runtime'
+export { SandboxViolationStore } from '@sky-ai-eng/sandbox-runtime'
 
 // TypeScript types
 export type {
@@ -401,7 +401,7 @@ export type {
   FsReadRestrictionConfig,
   FsWriteRestrictionConfig,
   NetworkRestrictionConfig,
-} from '@anthropic-ai/sandbox-runtime'
+} from '@sky-ai-eng/sandbox-runtime'
 ```
 
 ## Configuration
@@ -747,7 +747,7 @@ Windows support is **alpha**. The sandboxed process runs under a dedicated `srt-
 Run once per machine (self-elevates; one UAC prompt):
 
 ```powershell
-npx @anthropic-ai/sandbox-runtime windows-install
+npx @sky-ai-eng/sandbox-runtime windows-install
 ```
 
 This provisions the `srt-sandbox` local user account (with a random password stored DPAPI-encrypted in `HKLM\SOFTWARE\sandbox-runtime` — machine-wide, so fleet installs running as SYSTEM work and one user's rotation updates the copy the others read), the `sandbox-runtime-users` local group, and installs a machine-wide WFP filter set keyed on the `srt-sandbox` SID. It is **idempotent** — re-running it rotates the sandbox account's password and reconciles the filter set.
@@ -1035,7 +1035,7 @@ Known limitations:
 By default a sandboxed command cannot connect to anything on `localhost` except the sandbox's own proxies: not a development server, not a database, not a server another sandboxed command started. `network.allowLocalBinding` — the same setting that opens local ports on macOS — opens loopback on Windows. It is off by default, and it is a property of the install:
 
 ```powershell
-npx @anthropic-ai/sandbox-runtime windows-install --allow-loopback
+npx @sky-ai-eng/sandbox-runtime windows-install --allow-loopback
 ```
 
 ```json
@@ -1067,7 +1067,7 @@ npx @anthropic-ai/sandbox-runtime windows-install --allow-loopback
 ### Uninstall
 
 ```powershell
-npx @anthropic-ai/sandbox-runtime windows-uninstall
+npx @sky-ai-eng/sandbox-runtime windows-uninstall
 ```
 
 Removes the WFP filter set, the `srt-sandbox` account and its profile, the `sandbox-runtime-users` group, the write grants kept on `allowWrite` roots by sessions of the user running it, that user's profile read grant, and removes the `HKLM\SOFTWARE\sandbox-runtime` key (credential, marker, CA record) — one UAC prompt. It refuses up front, with `kept_grants_in_use`, while a sandbox session or command of yours is running. That is checked once, before the prompt: a session started between the check and the elevated step is not kept out, loses its account under it, and is named when the uninstall finishes. Nothing is removed before the prompt is accepted: declining it leaves the sandbox and every grant as they were. The elevated step removes the install; the grants are then taken off by the process that asked, as the user who asked, whenever the account is gone. If one cannot be, the uninstall says which, exits non-zero, and `srt-win acl forget --all` / `srt-win profile forget` finish it later — also after a reinstall, which gives the group a new identifier: the old one is remembered with the grants. A grant on a disk that is not attached is listed rather than reported as removed. `%ProgramData%\sandbox-runtime` (the CA key material) is left in place; delete it (and `%LOCALAPPDATA%\sandbox-runtime` per user) manually for a full sweep.
