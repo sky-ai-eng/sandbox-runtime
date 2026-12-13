@@ -8,6 +8,8 @@ srt --settings /path/to/srt-settings.json <command>
 
 A program that embeds the library passes the same structure to `SandboxManager.initialize()` as a `SandboxRuntimeConfig`. See [Using the library](library.md).
 
+The top level, `network`, `filesystem`, and `credentials` accept only the keys listed in these pages. Any other key in them fails validation, so a misspelled key or an option from a newer release is an error instead of being ignored. `srt` validates the settings file and each `--control-fd` line. `SandboxManager.initialize()` does not validate, so a program that builds its config at run time checks it with `SandboxRuntimeConfigSchema.safeParse()`.
+
 ## Example
 
 ```json

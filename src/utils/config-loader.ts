@@ -78,7 +78,15 @@ export function loadConfig(filePath: string): LoadConfigResult {
   const result = SandboxRuntimeConfigSchema.safeParse(parsed)
   if (!result.success) {
     const issues = result.error.issues
-      .map(issue => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .flatMap(issue =>
+        // One entry per unknown key, at the key's own path, so a misspelled
+        // key is named where it was written.
+        issue.code === 'unrecognized_keys'
+          ? issue.keys.map(
+              key => `${[...issue.path, key].join('.')}: unknown key`,
+            )
+          : [`${issue.path.join('.') || '(root)'}: ${issue.message}`],
+      )
       .join('; ')
     return {
       kind: 'invalid',

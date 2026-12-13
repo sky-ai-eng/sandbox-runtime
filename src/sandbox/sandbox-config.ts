@@ -674,7 +674,7 @@ export const CredentialsConfigSchema = z
 /**
  * Network configuration schema for validation
  */
-export const NetworkConfigSchema = z.object({
+export const NetworkConfigSchema = z.strictObject({
   allowedDomains: z
     .array(domainPortPatternSchema)
     .describe(
@@ -954,7 +954,7 @@ export const NetworkConfigSchema = z.object({
 /**
  * Filesystem configuration schema for validation
  */
-export const FilesystemConfigSchema = z.object({
+export const FilesystemConfigSchema = z.strictObject({
   disabled: z
     .boolean()
     .optional()
@@ -1289,6 +1289,7 @@ export const SandboxRuntimeConfigSchema = z
         '`safe.directory` without adding them to `filesystem.allowWrite`.',
     ),
   })
+  .strict()
   .superRefine((cfg, ctx) => {
     // filesystem.disabled drops every filesystem rule, the credential file
     // denies included (getFsReadConfig, getFsWriteConfig and

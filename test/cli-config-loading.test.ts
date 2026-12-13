@@ -65,6 +65,24 @@ describe('loadConfig', () => {
     )
   })
 
+  it('should report invalid and name each unknown key at its own path', () => {
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        network: { allowedDomains: [], deniedDomains: [], allowedDomain: [] },
+        filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+        mandatoryDenySearchDepht: 6,
+      }),
+    )
+
+    const result = loadConfig(configPath)
+
+    expect(result.kind).toBe('invalid')
+    const reason = result.kind === 'invalid' ? result.reason : ''
+    expect(reason).toContain('network.allowedDomain: unknown key')
+    expect(reason).toContain('mandatoryDenySearchDepht: unknown key')
+  })
+
   it('should return valid config for valid file', () => {
     const validConfig = {
       network: { allowedDomains: ['example.com'], deniedDomains: [] },
@@ -100,6 +118,19 @@ describe('loadConfigFromString', () => {
   it('should return null for valid JSON with invalid schema', () => {
     // Valid JSON but missing required fields
     const result = loadConfigFromString(JSON.stringify({ network: {} }))
+    expect(result).toBeNull()
+  })
+
+  // A control-fd line with a key this release does not know is dropped like
+  // any other invalid line, and the previous config stays in force.
+  it('should return null for a config with an unknown key', () => {
+    const result = loadConfigFromString(
+      JSON.stringify({
+        network: { allowedDomains: [], deniedDomains: [] },
+        filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+        mandatoryDenySearchDepht: 6,
+      }),
+    )
     expect(result).toBeNull()
   })
 

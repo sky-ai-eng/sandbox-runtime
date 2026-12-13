@@ -2411,4 +2411,63 @@ describe('Config Validation', () => {
       expect(parse({ backend: 'auto' }).success).toBe(false)
     })
   })
+
+  // A key the schema does not know is a policy the author wrote and the
+  // runtime would not apply, so it fails validation instead of being dropped.
+  describe('unknown keys', () => {
+    const base = () => ({
+      network: { allowedDomains: [], deniedDomains: [] },
+      filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+    })
+
+    const unknownKeyIssues = (config: unknown) => {
+      const r = SandboxRuntimeConfigSchema.safeParse(config)
+      expect(r.success).toBe(false)
+      return (r.error?.issues ?? [])
+        .filter(i => i.code === 'unrecognized_keys')
+        .map(i => ({ path: i.path, keys: 'keys' in i ? i.keys : [] }))
+    }
+
+    test('are rejected at the top level, naming the key', () => {
+      expect(
+        unknownKeyIssues({ ...base(), mandatoryDenySearchDepht: 6 }),
+      ).toEqual([{ path: [], keys: ['mandatoryDenySearchDepht'] }])
+    })
+
+    test('are rejected in network, naming the key and its path', () => {
+      const config = base()
+      expect(
+        unknownKeyIssues({
+          ...config,
+          network: { ...config.network, allowedDomain: ['example.com'] },
+        }),
+      ).toEqual([{ path: ['network'], keys: ['allowedDomain'] }])
+    })
+
+    test('are rejected in filesystem, naming the key and its path', () => {
+      const config = base()
+      expect(
+        unknownKeyIssues({
+          ...config,
+          filesystem: { ...config.filesystem, denyReads: ['~/.ssh'] },
+        }),
+      ).toEqual([{ path: ['filesystem'], keys: ['denyReads'] }])
+    })
+
+    test('are each reported when there are several', () => {
+      const config = base()
+      expect(
+        unknownKeyIssues({
+          ...config,
+          network: { ...config.network, allowedDomain: [] },
+          filesystem: { ...config.filesystem, denyReads: [] },
+          extra: true,
+        }),
+      ).toEqual([
+        { path: ['network'], keys: ['allowedDomain'] },
+        { path: ['filesystem'], keys: ['denyReads'] },
+        { path: [], keys: ['extra'] },
+      ])
+    })
+  })
 })
