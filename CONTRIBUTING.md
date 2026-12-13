@@ -15,15 +15,17 @@ they have.
 
 ## Releases
 
-Versions continue the numbering the project had: the last release before the
-fork was 0.0.83, so the first release here is 0.0.84. A release's tag is
-`v<version>`.
+Releases are cut by [release-please](https://github.com/googleapis/release-please).
+It keeps a release pull request open on `main` that sets the next version and
+adds the commits since the last release to `CHANGELOG.md`. It reads the
+commits' types: a `fix` or a `feat` raises the patch version, and a breaking
+change (`!` after the type, or a `BREAKING CHANGE:` footer) raises the minor
+version. Commits of other types appear in no changelog and cause no release.
 
-To cut a release, set `version` in `package.json` and `package-lock.json` in a
-pull request, merge it, and publish a GitHub release whose tag is `v<version>`
-on that commit. The release workflow builds the package with its native
-helpers and publishes it to npm from the `npm` environment, with npm's trusted
-publishing: the repository holds no npm token.
+To release, merge the release pull request. That publishes a GitHub release
+tagged `v<version>`, and the release workflow builds the package with its
+native helpers and publishes it to npm from the `npm` environment, with npm's
+trusted publishing: the repository holds no npm token.
 
 ## Changes in `anthropics/sandbox-runtime`
 
