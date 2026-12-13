@@ -2,6 +2,8 @@
 
 Some sensitive files and directories are always blocked from writes, even inside an allowed write path. This limits the damage from a sandbox escape or from tampering with configuration.
 
+These protections, and the options below that lift them, apply on macOS and Linux. The Windows backend does not apply them.
+
 ## Files
 
 - Shell config files: `.bashrc`, `.bash_profile`, `.zshrc`, `.zprofile`, `.profile`
@@ -34,7 +36,10 @@ Git writes `.gitmodules` when it checks out a repository that has submodules, an
 
 Set `allowGitmodules` only where nothing outside the sandbox runs git on what the command wrote. A `.gitmodules` names the URLs that `git submodule update` fetches from.
 
-Many repositories track files in `.vscode/` and `.idea/`, such as shared code style, launch configurations, and recommended extensions. Without `allowIdeDirectories`, a sandboxed `git checkout`, `git switch`, `git pull`, `git merge`, or `git rebase` cannot replace those files when the commit it moves to has different ones. Git reports `unable to unlink` for each file and can still exit 0, leaving the old branch's copies in the working tree.
+Many repositories track files in `.vscode/` and `.idea/`, such as shared code style, launch configurations, and recommended extensions. Without `allowIdeDirectories`, a sandboxed `git checkout`, `git switch`, `git pull`, `git merge`, or `git rebase` cannot change those files when the commit it moves to has different ones:
+
+- A file that is there already cannot be replaced. Git reports `unable to unlink` for it, can still exit 0, and finishes switching branches, leaving the old branch's copy in the working tree.
+- On Linux, a `.vscode/` or `.idea/` that the working directory does not have is a read-only device file while the command runs. Where the commit has that folder, git sees an untracked file in its place, reports `untracked working tree files would be overwritten by checkout`, and stops.
 
 Set `allowIdeDirectories` only where nobody opens the sandbox's working directory in an IDE, or where changes to these folders are reviewed before anyone does. Files such as `.vscode/tasks.json` can run commands when the folder is opened. The protection covers the working tree only: a sandboxed command can already commit any content for these folders through git's object store.
 
