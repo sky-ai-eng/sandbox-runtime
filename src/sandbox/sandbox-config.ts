@@ -994,6 +994,12 @@ export const FilesystemConfigSchema = z.object({
     .describe(
       'Allow writes to .gitmodules files (default: false). Enables cloning and checking out repositories that have submodules, and adding or removing a submodule.',
     ),
+  allowIdeDirectories: z
+    .boolean()
+    .optional()
+    .describe(
+      'Allow writes to .vscode and .idea directories (default: false). Enables checking out, merging, and rebasing branches whose tracked IDE settings differ. Files there, such as .vscode/tasks.json, can run commands when the folder is opened in the IDE.',
+    ),
 })
 
 /**

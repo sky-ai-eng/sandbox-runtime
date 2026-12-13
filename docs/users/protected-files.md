@@ -28,10 +28,15 @@ $ srt 'echo "bad" > .git/hooks/pre-commit'
 
 - `filesystem.allowGitConfig: true` makes `.git/config` writable.
 - `filesystem.allowGitmodules: true` makes `.gitmodules` writable.
+- `filesystem.allowIdeDirectories: true` makes `.vscode/` and `.idea/` writable, in the working directory and below it.
 
 Git writes `.gitmodules` when it checks out a repository that has submodules, and `git submodule add` writes it too. Without the option on macOS, a sandboxed `git clone` of such a repository fails at checkout. So does `git submodule update --recursive` for a submodule that has submodules of its own.
 
 Set `allowGitmodules` only where nothing outside the sandbox runs git on what the command wrote. A `.gitmodules` names the URLs that `git submodule update` fetches from.
+
+Many repositories track files in `.vscode/` and `.idea/`, such as shared code style, launch configurations, and recommended extensions. Without `allowIdeDirectories`, a sandboxed `git checkout`, `git switch`, `git pull`, `git merge`, or `git rebase` cannot replace those files when the commit it moves to has different ones. Git reports `unable to unlink` for each file and can still exit 0, leaving the old branch's copies in the working tree.
+
+Set `allowIdeDirectories` only where nobody opens the sandbox's working directory in an IDE, or where changes to these folders are reviewed before anyone does. Files such as `.vscode/tasks.json` can run commands when the folder is opened. The protection covers the working tree only: a sandboxed command can already commit any content for these folders through git's object store.
 
 ## Linux
 

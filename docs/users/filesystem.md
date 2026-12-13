@@ -20,6 +20,7 @@ Write restrictions (allow only):
 - `filesystem.denyWrite`: paths to deny within allowed paths. It takes precedence over `allowWrite`.
 - `filesystem.allowGitConfig`: allow writes to `.git/config` (boolean, default: false). See [Files that are always write-protected](protected-files.md).
 - `filesystem.allowGitmodules`: allow writes to `.gitmodules` files (boolean, default: false). See [Files that are always write-protected](protected-files.md).
+- `filesystem.allowIdeDirectories`: allow writes to `.vscode/` and `.idea/` directories (boolean, default: false). See [Files that are always write-protected](protected-files.md).
 
 A few paths are writable without being listed: the child's stdio and `/tmp/claude`, and, as a convenience, `~/.npm/_logs` and `~/.claude/debug`. A `denyRead` entry that covers either home directory removes it from this set. An `allowRead` entry beneath that deny puts it back. To keep them writable under a home read-deny, list them in `allowWrite`.
 

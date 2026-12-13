@@ -80,6 +80,7 @@ export interface MacOSSandboxParams {
   allowPty?: boolean
   allowGitConfig?: boolean
   allowGitmodules?: boolean
+  allowIdeDirectories?: boolean
   /**
    * Directories to emit as `safe.directory` via `GIT_CONFIG_*` env
    * vars — see {@link buildPosixGitSafeDirEnv}.
@@ -104,6 +105,7 @@ export interface MacOSSandboxParams {
 export function macGetMandatoryDenyEntries(
   allowGitConfig = false,
   allowGitmodules = false,
+  allowIdeDirectories = false,
 ): PathEntry[] {
   const cwd = normalizePathForSandbox(process.cwd(), { literal: true })
   const entries: PathEntry[] = []
@@ -119,7 +121,7 @@ export function macGetMandatoryDenyEntries(
   }
 
   // Dangerous directories
-  for (const dirName of getDangerousDirectories()) {
+  for (const dirName of getDangerousDirectories(allowIdeDirectories)) {
     entries.push(literal(dirName))
     entries.push(beneathCwd(`**/${dirName}/**`))
   }
@@ -983,6 +985,7 @@ function generateWriteRules(
   logTag: string,
   allowGitConfig: boolean,
   allowGitmodules: boolean,
+  allowIdeDirectories: boolean,
   writeRoots: readonly PathEntry[],
 ): string[] {
   if (!config) {
@@ -1004,7 +1007,11 @@ function generateWriteRules(
   const denyEntries = [
     ...(config.denyWithinAllow || []).map(toPathEntry),
     ...(config.literalDenyWithinAllow ?? []).map(toLiteralPathEntry),
-    ...macGetMandatoryDenyEntries(allowGitConfig, allowGitmodules),
+    ...macGetMandatoryDenyEntries(
+      allowGitConfig,
+      allowGitmodules,
+      allowIdeDirectories,
+    ),
   ]
   denyEntries.push(...alsoReadAs(config.denyWithinAllow, 'deny'))
 
@@ -1061,6 +1068,7 @@ function generateSandboxProfile({
   allowPty,
   allowGitConfig = false,
   allowGitmodules = false,
+  allowIdeDirectories = false,
   enableWeakerNetworkIsolation = false,
   allowAppleEvents = false,
   logTag,
@@ -1079,6 +1087,7 @@ function generateSandboxProfile({
   allowPty?: boolean
   allowGitConfig?: boolean
   allowGitmodules?: boolean
+  allowIdeDirectories?: boolean
   enableWeakerNetworkIsolation?: boolean
   allowAppleEvents?: boolean
   logTag: string
@@ -1373,6 +1382,7 @@ function generateSandboxProfile({
       logTag,
       allowGitConfig,
       allowGitmodules,
+      allowIdeDirectories,
       writeRoots,
     ),
   )
@@ -1445,6 +1455,7 @@ export function wrapCommandWithSandboxMacOS(
     allowPty,
     allowGitConfig = false,
     allowGitmodules = false,
+    allowIdeDirectories = false,
     gitSafeDirectories,
     enableWeakerNetworkIsolation = false,
     allowAppleEvents = false,
@@ -1516,6 +1527,7 @@ export function wrapCommandWithSandboxMacOS(
     allowPty,
     allowGitConfig,
     allowGitmodules,
+    allowIdeDirectories,
     enableWeakerNetworkIsolation,
     allowAppleEvents,
     logTag,

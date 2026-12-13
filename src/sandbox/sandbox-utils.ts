@@ -45,13 +45,24 @@ export function getDangerousFiles(allowGitmodules = false): string[] {
 export const DANGEROUS_DIRECTORIES = ['.git', '.vscode', '.idea'] as const
 
 /**
+ * The directories an IDE keeps a project's settings in. A repository often
+ * tracks files in them, so git writes there on a checkout, merge, or rebase.
+ */
+const IDE_DIRECTORIES: readonly string[] = ['.vscode', '.idea']
+
+/**
  * Get the list of dangerous directories to deny writes to.
  * Excludes .git since we need it writable for git operations -
  * instead we block specific paths within .git (hooks and config).
+ * `.vscode` and `.idea` are left out when the caller allows them
+ * (`filesystem.allowIdeDirectories`).
  */
-export function getDangerousDirectories(): string[] {
+export function getDangerousDirectories(allowIdeDirectories = false): string[] {
   return [
-    ...DANGEROUS_DIRECTORIES.filter(d => d !== '.git'),
+    ...DANGEROUS_DIRECTORIES.filter(
+      d =>
+        d !== '.git' && !(allowIdeDirectories && IDE_DIRECTORIES.includes(d)),
+    ),
     '.claude/commands',
     '.claude/agents',
   ]

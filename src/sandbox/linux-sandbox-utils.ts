@@ -88,6 +88,8 @@ export interface LinuxSandboxParams {
   allowGitConfig?: boolean
   /** Allow writes to .gitmodules files (default: false) */
   allowGitmodules?: boolean
+  /** Allow writes to .vscode and .idea directories (default: false) */
+  allowIdeDirectories?: boolean
   /**
    * Directories to emit as `safe.directory` via `GIT_CONFIG_*` env
    * vars (see {@link buildPosixGitSafeDirEnv}). Under `--unshare-user`
@@ -443,6 +445,7 @@ function dotGitKindAt(dotGitPath: string): DotGitKind {
 export function linuxGetCwdMandatoryDenyPaths(
   allowGitConfig = false,
   allowGitmodules = false,
+  allowIdeDirectories = false,
 ): string[] {
   const cwd = process.cwd()
   // Note: Settings files are added at the callsite in sandbox-manager.ts
@@ -450,7 +453,9 @@ export function linuxGetCwdMandatoryDenyPaths(
     // Dangerous files in CWD
     ...getDangerousFiles(allowGitmodules).map(f => path.resolve(cwd, f)),
     // Dangerous directories in CWD
-    ...getDangerousDirectories().map(d => path.resolve(cwd, d)),
+    ...getDangerousDirectories(allowIdeDirectories).map(d =>
+      path.resolve(cwd, d),
+    ),
   ]
 
   // Only the cwd's own: a .git file below it is git's to rewrite and remove
@@ -547,17 +552,19 @@ async function linuxGetMandatoryDenyPaths(
   maxDepth: number = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   allowGitConfig = false,
   allowGitmodules = false,
+  allowIdeDirectories = false,
   abortSignal?: AbortSignal,
 ): Promise<string[]> {
   const cwd = process.cwd()
   // Use provided signal or create a fallback controller
   const fallbackController = new AbortController()
   const signal = abortSignal ?? fallbackController.signal
-  const dangerousDirectories = getDangerousDirectories()
+  const dangerousDirectories = getDangerousDirectories(allowIdeDirectories)
 
   const denyPaths = linuxGetCwdMandatoryDenyPaths(
     allowGitConfig,
     allowGitmodules,
+    allowIdeDirectories,
   )
 
   // Build iglob args for all patterns in one ripgrep call
@@ -2108,6 +2115,7 @@ async function generateFilesystemArgs(
   mandatoryDenySearchDepth: number = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   allowGitConfig = false,
   allowGitmodules = false,
+  allowIdeDirectories = false,
   abortSignal?: AbortSignal,
 ): Promise<{ args: string[]; mandatoryDenyArgs: number }> {
   const args: string[] = []
@@ -2621,6 +2629,7 @@ async function generateFilesystemArgs(
         mandatoryDenySearchDepth,
         allowGitConfig,
         allowGitmodules,
+        allowIdeDirectories,
         abortSignal,
       )),
     ]
@@ -3564,6 +3573,7 @@ export async function wrapCommandWithSandboxLinux(
     mandatoryDenySearchDepth = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
     allowGitConfig = false,
     allowGitmodules = false,
+    allowIdeDirectories = false,
     gitSafeDirectories,
     seccompConfig,
     bwrapPath,
@@ -3798,6 +3808,7 @@ export async function wrapCommandWithSandboxLinux(
       mandatoryDenySearchDepth,
       allowGitConfig,
       allowGitmodules,
+      allowIdeDirectories,
       abortSignal,
     )
     const mountsStart = bwrapArgs.length

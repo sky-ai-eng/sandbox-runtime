@@ -815,6 +815,176 @@ describe.if(isSupportedPlatform)(
       })
     })
 
+    describe('allowIdeDirectories option', () => {
+      /** An IDE file in the working directory and one below it, per folder. */
+      const ideFiles = [
+        '.vscode/probe.txt',
+        '.idea/probe.txt',
+        'ide-nested/.vscode/probe.txt',
+        'ide-nested/.idea/probe.txt',
+      ]
+
+      async function runSandboxedWithIdeDirectories(
+        command: string,
+        allowIdeDirectories: boolean,
+      ): Promise<{ success: boolean; stderr: string }> {
+        const writeConfig = {
+          allowOnly: ['.'],
+          denyWithinAllow: [],
+        }
+
+        const wrappedCommand =
+          getPlatform() === 'macos'
+            ? wrapCommandWithSandboxMacOS({
+                command,
+                needsNetworkRestriction: false,
+                readConfig: undefined,
+                writeConfig,
+                allowIdeDirectories,
+              })
+            : await wrapCommandWithSandboxLinux({
+                command,
+                needsNetworkRestriction: false,
+                readConfig: undefined,
+                writeConfig,
+                allowIdeDirectories,
+                gitSafeDirectories: [process.cwd()],
+              })
+
+        const result = spawnSync(wrappedCommand, {
+          shell: true,
+          encoding: 'utf8',
+          timeout: 10000,
+        })
+
+        return {
+          success: result.status === 0,
+          stderr: result.stderr || '',
+        }
+      }
+
+      beforeAll(() => {
+        for (const dir of ['.vscode', '.idea']) {
+          mkdirSync(join(TEST_DIR, 'ide-nested', dir), { recursive: true })
+        }
+      })
+
+      beforeEach(() => {
+        for (const file of ideFiles) {
+          writeFileSync(join(TEST_DIR, file), ORIGINAL_CONTENT)
+        }
+      })
+
+      it('blocks writes to .vscode and .idea when allowIdeDirectories is false (default)', async () => {
+        for (const file of ideFiles) {
+          const result = await runSandboxedWithIdeDirectories(
+            `echo '${MODIFIED_CONTENT}' > '${file}'`,
+            false,
+          )
+
+          expect(result.success).toBe(false)
+          expect(readFileSync(file, 'utf8')).toBe(ORIGINAL_CONTENT)
+        }
+      })
+
+      it('allows writing, removing, and creating files in .vscode and .idea when allowIdeDirectories is true', async () => {
+        for (const file of ideFiles) {
+          const result = await runSandboxedWithIdeDirectories(
+            `echo '${MODIFIED_CONTENT}' > '${file}' && rm '${file}' && ` +
+              `echo '${MODIFIED_CONTENT}' > '${file}'`,
+            true,
+          )
+
+          expect(result).toEqual({ success: true, stderr: '' })
+          expect(readFileSync(file, 'utf8').trim()).toBe(MODIFIED_CONTENT)
+        }
+      })
+
+      it('still blocks writes to the other protected names when allowIdeDirectories is true', async () => {
+        for (const file of [
+          '.bashrc',
+          '.gitmodules',
+          '.git/config',
+          '.git/hooks/pre-commit',
+          `.claude/commands/${DIRECTORY_PROBE_FILE}`,
+          `.claude/agents/${DIRECTORY_PROBE_FILE}`,
+        ]) {
+          writeFileSync(file, ORIGINAL_CONTENT)
+
+          const result = await runSandboxedWithIdeDirectories(
+            `echo '${MODIFIED_CONTENT}' > '${file}'`,
+            true,
+          )
+
+          expect(result.success).toBe(false)
+          expect(readFileSync(file, 'utf8')).toBe(ORIGINAL_CONTENT)
+        }
+      })
+
+      it('lets git switch to a branch whose tracked .vscode and .idea files differ only when allowIdeDirectories is true', async () => {
+        const repo = join(TEST_DIR, 'ide-repo')
+        const tracked = [
+          '.idea/codeStyles/codeStyleConfig.xml',
+          '.vscode/settings.json',
+        ]
+        const git = (...args: string[]): void => {
+          const result = spawnSync('git', args, {
+            cwd: repo,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              GIT_CONFIG_GLOBAL: '/dev/null',
+              GIT_CONFIG_NOSYSTEM: '1',
+            },
+          })
+          expect(result.stderr).toBe('')
+          expect(result.status).toBe(0)
+        }
+        const writeTracked = (content: string): void => {
+          for (const file of tracked) {
+            mkdirSync(join(repo, file, '..'), { recursive: true })
+            writeFileSync(join(repo, file), content)
+          }
+        }
+        const readTracked = (): string[] =>
+          tracked.map(file => readFileSync(join(repo, file), 'utf8'))
+
+        mkdirSync(repo, { recursive: true })
+        git('init', '--quiet', '--initial-branch=main')
+        writeTracked('main')
+        git('add', '.')
+        git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', '1')
+        git('switch', '--quiet', '--create', 'other')
+        writeTracked('other')
+        git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', '2')
+        git('switch', '--quiet', 'main')
+
+        process.chdir(repo)
+        try {
+          // git reports the files it cannot replace and still switches, so
+          // the working tree is left with the old branch's copies.
+          const refused = await runSandboxedWithIdeDirectories(
+            'git switch --quiet other',
+            false,
+          )
+          expect(refused.stderr).toContain('unable to unlink')
+          expect(readTracked()).toEqual(['main', 'main'])
+
+          git('switch', '--quiet', '--force', 'main')
+
+          const allowed = await runSandboxedWithIdeDirectories(
+            'git switch --quiet other && git status --porcelain',
+            true,
+          )
+          expect(allowed).toEqual({ success: true, stderr: '' })
+          expect(readTracked()).toEqual(['other', 'other'])
+        } finally {
+          process.chdir(TEST_DIR)
+          rmSync(repo, { recursive: true, force: true })
+        }
+      })
+    })
+
     describe.if(isLinux)(
       'Non-existent deny path protection and cleanup (Linux only)',
       () => {
@@ -1756,6 +1926,35 @@ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
     expect(names(true).some(p => p.endsWith('.gitmodules'))).toBe(false)
   })
 
+  it('includes .vscode and .idea in deny patterns unless allowIdeDirectories is true', () => {
+    const names = (allowIdeDirectories?: boolean): string[] =>
+      macGetMandatoryDenyEntries(false, false, allowIdeDirectories).map(
+        e => e.path,
+      )
+
+    for (const dir of ['.vscode', '.idea']) {
+      expect(names().some(p => p.includes(dir))).toBe(true)
+      expect(names(false).some(p => p.includes(dir))).toBe(true)
+      expect(names(true).some(p => p.includes(dir))).toBe(false)
+    }
+  })
+
+  it('keeps every other protected name denied when allowIdeDirectories is true', () => {
+    const patterns = macGetMandatoryDenyEntries(false, false, true).map(
+      e => e.path,
+    )
+
+    for (const name of [
+      ...DANGEROUS_FILES,
+      '.claude/commands',
+      '.claude/agents',
+      '.git/hooks',
+      '.git/config',
+    ]) {
+      expect(patterns.some(p => p.includes(name))).toBe(true)
+    }
+  })
+
   it('keeps every other dangerous file denied when allowGitmodules is true', () => {
     const patterns = macGetMandatoryDenyEntries(false, true).map(e => e.path)
 
@@ -1765,5 +1964,21 @@ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
     }
     expect(patterns.some(p => p.includes('.git/hooks'))).toBe(true)
     expect(patterns.some(p => p.endsWith('.git/config'))).toBe(true)
+  })
+})
+
+describe('getDangerousDirectories', () => {
+  it('names the IDE directories unless allowIdeDirectories is true', () => {
+    expect(getDangerousDirectories()).toEqual([
+      '.vscode',
+      '.idea',
+      '.claude/commands',
+      '.claude/agents',
+    ])
+    expect(getDangerousDirectories(false)).toEqual(getDangerousDirectories())
+    expect(getDangerousDirectories(true)).toEqual([
+      '.claude/commands',
+      '.claude/agents',
+    ])
   })
 })
