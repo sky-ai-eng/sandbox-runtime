@@ -72,14 +72,13 @@
     "sandbox",
     "seatbelt",
     "sandbox-exec",
-    "anthropic",
     "claude",
     "security",
     "bubblewrap",
     "network-filtering",
     "filesystem-restrictions"
   ],
-  "author": "Anthropic PBC",
+  "author": "SkyAI Engineering",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

@@ -166,10 +166,10 @@ describe.if(isLinux)('Sandbox Integration Tests', () => {
         expect(output).toContain('blocked by network allowlist')
       })
 
-      it('should block HTTP requests to anthropic.com (not in allowlist)', async () => {
+      it('should block HTTPS requests to a real domain that is not in the allowlist', async () => {
         // Use --max-time to timeout quickly, and --show-error to see proxy errors
         const command = await SandboxManager.wrapWithSandbox(
-          'curl -s --show-error --max-time 2 https://www.anthropic.com',
+          'curl -s --show-error --max-time 2 https://www.wikipedia.org',
         )
 
         const result = await spawnAsync(command, {
@@ -1181,7 +1181,7 @@ describe.if(isLinux)(
 
       it('should block HTTP to non-allowed domain', async () => {
         const command = await SandboxManager.wrapWithSandbox(
-          'curl -s --max-time 2 http://anthropic.com 2>&1',
+          'curl -s --max-time 2 http://wikipedia.org 2>&1',
         )
 
         const result = await spawnAsync(command, {
@@ -1238,7 +1238,6 @@ describe.if(isLinux)(
 
 // ============================================================================
 // Git over SSH through proxy (GIT_SSH_COMMAND)
-// Regression test for https://github.com/anthropics/sandbox-runtime/issues/161
 // ============================================================================
 
 describe.if(isLinux)('Git over SSH through sandbox proxy', () => {
@@ -1301,7 +1300,7 @@ describe.if(isLinux)('Git over SSH through sandbox proxy', () => {
     // GIT_SSH_COMMAND is already set by the sandbox; these options stack on top.
     const command = await SandboxManager.wrapWithSandbox(
       'GIT_SSH_COMMAND="$GIT_SSH_COMMAND -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -i /dev/null" ' +
-        'git ls-remote ssh://git@github.com/anthropics/sandbox-runtime.git HEAD 2>&1',
+        'git ls-remote ssh://git@github.com/sky-ai-eng/sandbox-runtime.git HEAD 2>&1',
     )
 
     const result = await spawnAsync(command, {
@@ -1338,7 +1337,7 @@ describe.if(isLinux)('Git over SSH through sandbox proxy', () => {
 
     const command = await SandboxManager.wrapWithSandbox(
       `GIT_SSH_COMMAND="$GIT_SSH_COMMAND -F ${sshConfigPath} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -i /dev/null" ` +
-        'git ls-remote ssh://git@github.com/anthropics/sandbox-runtime.git HEAD 2>&1',
+        'git ls-remote ssh://git@github.com/sky-ai-eng/sandbox-runtime.git HEAD 2>&1',
     )
 
     const result = await spawnAsync(command, {

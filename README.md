@@ -6,7 +6,9 @@ A lightweight sandboxing tool for enforcing filesystem and network restrictions 
 
 > **About this project**
 >
-> Anthropic developed the Sandbox Runtime for [Claude Code](https://www.claude.com/product/claude-code) and released it as an open source research preview. This repository began as a fork of [`anthropics/sandbox-runtime`](https://github.com/anthropics/sandbox-runtime) at its 0.0.83 release. That repository has merged no changes since November 2026, and this one continues the project on its own, as `@sky-ai-eng/sandbox-runtime`. APIs and configuration formats may still change. [CONTRIBUTING.md](CONTRIBUTING.md) says how it is released and how to contribute.
+> This project continues the Sandbox Runtime that Anthropic released as open source, from its 0.0.83 release.
+>
+> APIs and configuration formats may still change. [CONTRIBUTING.md](CONTRIBUTING.md) says how it is released and how to contribute.
 
 ## Installation
 
@@ -18,12 +20,12 @@ npm install -g @sky-ai-eng/sandbox-runtime
 
 ```bash
 # Network restrictions
-$ srt "curl anthropic.com"
-Running: curl anthropic.com
-<html>...</html>  # Request succeeds
-
 $ srt "curl example.com"
 Running: curl example.com
+<html>...</html>  # Request succeeds
+
+$ srt "curl example.org"
+Running: curl example.org
 Connection blocked by network allowlist  # Request blocked
 
 # Filesystem restrictions
@@ -128,11 +130,6 @@ Both filesystem and network isolation are required for effective sandboxing. Wit
 - **Windows**: A machine-wide WFP filter set blocks outbound connections made by processes running as the `srt-sandbox` account except loopback to the proxy port range. The proxies listen inside that range, creating a controlled channel for all network access. The filters do not follow a sandboxed process that puts a different token on a thread before creating a socket, nor traffic that a system service carries on its behalf; see the Windows [Known limitations](#known-limitations)
 
 Both HTTP/HTTPS (via HTTP proxy) and other TCP traffic (via SOCKS5 proxy) are mediated by these proxies, which enforce your domain allowlists and denylists.
-
-For more details on sandboxing in Claude Code, see:
-
-- [Claude Code Sandboxing Documentation](https://docs.claude.com/en/docs/claude-code/sandboxing)
-- [Beyond Permission Prompts: Making Claude Code More Secure and Autonomous](https://www.anthropic.com/engineering/claude-code-sandboxing)
 
 ## Architecture
 
@@ -866,7 +863,7 @@ The grant is read + execute for the sandbox group, never write, on these directo
 
 A listed directory is granted whole, with one inheriting entry, so what a tool installs into it later is readable at once — unless an excluded path could lie beneath it (`.cargo`, `.config\git`, `.gradle`; every child of `%LOCALAPPDATA%` and of `%LOCALAPPDATA%\Microsoft`, and every application directory directly under `%LOCALAPPDATA%\Programs` and `%LOCALAPPDATA%\Microsoft\WinGet\Packages`, where an application may keep an embedded browser profile; so `Programs\nodejs`, VS Code, `pnpm` and Volta are among these): then the directory can be listed and passed through, and its children are granted one by one, each file through an entry of its own. The profile directory itself and every directory on the way to a listed or an excluded path (`AppData`, `AppData\Roaming`, `AppData\Local`, `AppData\Local\Microsoft`, …) can be listed and passed through as well; their other files are not readable.
 
-**An unlisted directory is not readable through the grant.** Most get no entry at all. Your documents, your projects, `%APPDATA%\Code`, `%APPDATA%\Anthropic` are not readable through the grant, and they are not denied either: a session that needs one names it in `filesystem.allowRead`, or works in it as its working directory, as it would a directory outside the profile. A directory a tool keeps somewhere the list does not name can be added to the grant instead, for every session: `profileInclude: ['tools\\cargo']` to the install, `include: [...]` to `grantWindowsProfileRead()`, or `srt-win profile grant --include <path>` (repeatable; absolute, or relative to the profile). Added inclusions are recorded with the grant (`extraInclusions` in its status) and stay on later runs that do not name them; `replaceInclusions: true` (`--replace-includes`) makes the given list the whole added list. An inclusion that is an excluded path or lies inside one is refused, and so is the temporary directory or anything in it; one that lies above an excluded path is admitted and granted child by child. Nothing removes a built-in entry.
+**An unlisted directory is not readable through the grant.** Most get no entry at all. Your documents, your projects, `%APPDATA%\Code`, `%APPDATA%\Slack` are not readable through the grant, and they are not denied either: a session that needs one names it in `filesystem.allowRead`, or works in it as its working directory, as it would a directory outside the profile. A directory a tool keeps somewhere the list does not name can be added to the grant instead, for every session: `profileInclude: ['tools\\cargo']` to the install, `include: [...]` to `grantWindowsProfileRead()`, or `srt-win profile grant --include <path>` (repeatable; absolute, or relative to the profile). Added inclusions are recorded with the grant (`extraInclusions` in its status) and stay on later runs that do not name them; `replaceInclusions: true` (`--replace-includes`) makes the given list the whole added list. An inclusion that is an excluded path or lies inside one is refused, and so is the temporary directory or anything in it; one that lies above an excluded path is admitted and granted child by child. Nothing removes a built-in entry.
 
 No path the exclusion list matches ever sits beneath a directory that is granted whole, so an excluded directory or file that is deleted and created again, or replaced by a rename, does not become readable. The list matches what it names and no deeper: its embedded browser rules cover `EBWebView` and `<exe>.WebView2\EBWebView` directly in an application's directory under `%LOCALAPPDATA%\Programs` and `WinGet\Packages`, not nested further (`Programs\Vendor\App\EBWebView` is not matched, and is readable if `Programs\Vendor\App` is granted whole).
 
