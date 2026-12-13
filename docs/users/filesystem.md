@@ -1,0 +1,103 @@
+# Filesystem rules
+
+Reads and writes follow different defaults:
+
+- **Reads are allowed everywhere by default.** `denyRead` removes regions, and `allowRead` re-opens paths inside a denied region.
+- **Writes are denied everywhere by default.** `allowWrite` opens paths, and `denyWrite` closes paths inside an allowed one.
+
+Some files stay write-protected whatever the configuration says. See [Files that are always write-protected](protected-files.md).
+
+## Options
+
+Read restrictions (deny, then allow):
+
+- `filesystem.denyRead`: paths to deny read access. An empty array means full read access.
+- `filesystem.allowRead`: paths to re-allow within a denied region. It takes precedence over `denyRead`.
+
+Write restrictions (allow only):
+
+- `filesystem.allowWrite`: paths to allow write access. An empty array means no write access.
+- `filesystem.denyWrite`: paths to deny within allowed paths. It takes precedence over `allowWrite`.
+- `filesystem.allowGitConfig`: allow writes to `.git/config` (boolean, default: false). See [Files that are always write-protected](protected-files.md).
+- `filesystem.allowGitmodules`: allow writes to `.gitmodules` files (boolean, default: false). See [Files that are always write-protected](protected-files.md).
+
+A few paths are writable without being listed: the child's stdio and `/tmp/claude`, and, as a convenience, `~/.npm/_logs` and `~/.claude/debug`. A `denyRead` entry that covers either home directory removes it from this set. An `allowRead` entry beneath that deny puts it back. To keep them writable under a home read-deny, list them in `allowWrite`.
+
+## Precedence
+
+`allowRead` overrides `denyRead`, and `denyWrite` overrides `allowWrite`.
+
+On Linux and Windows, `denyWrite` also wins when its entry is at or above the `allowWrite` entry. With `allowWrite: ["/", "/work"]` and `denyWrite: ["/"]`, `/work` is read-only. `SRT_DEBUG` logs a warning naming both paths.
+
+A `denyRead` entry that is more specific than the `allowRead` region around it stays denied. With `allowRead: ["."]`, both `denyRead: ["**/.env"]` and `denyRead: ["./secrets"]` still apply.
+
+## Writes through links (Linux and macOS)
+
+A write is judged by where it lands, after symbolic links are followed. A link inside an allowed write path that leads out of it gives a command nothing, and the write is refused. On Linux, a file outside the allowed write paths that already has a hard link inside one can be written through that link (a sandboxed command cannot create such a link), and on macOS nothing is promised for such a file.
+
+## Path syntax
+
+### macOS
+
+Paths support git-style glob patterns, similar to `.gitignore`:
+
+- `*` matches any characters except `/` (`*.ts` matches `foo.ts` but not `foo/bar.ts`).
+- `**` matches any characters including `/` (`src/**/*.ts` matches all `.ts` files in `src/`).
+- `?` matches any single character except `/` (`file?.txt` matches `file1.txt`).
+- `[abc]` matches any character in the set (`file[0-9].txt` matches `file3.txt`). Everything between the brackets is a member, including `*` and `?` (`[*]` matches a `*` in a name).
+
+Brackets that spell no set are plain text, on every platform. This covers a range that runs backwards (`[user-id]`, `backup[2024-01-15]`) and empty brackets (`list[].ts`). The rest of the entry is still a pattern (`app/**/[user-id]/*.env`).
+
+Examples:
+
+- `"allowWrite": ["src/"]` allows writes to the whole `src/` directory.
+- `"allowWrite": ["src/**/*.ts"]` allows writes to all `.ts` files in `src/` and below.
+- `"denyRead": ["~/.ssh"]` denies reads of the SSH directory.
+- `"denyRead": ["/Users"], "allowRead": ["."]` denies reads of all of `/Users` except the current directory.
+- `"denyWrite": [".env"]` denies writes to `.env`, even if the current directory is allowed.
+
+### Linux
+
+bubblewrap binds concrete paths, so glob support is narrower than on macOS.
+
+- `allowWrite` and `denyWrite` take literal paths. A trailing `/**` is dropped (`src/**` means `src`), and any other glob is skipped unless the entry is also the name of a path that exists (see [Folder names that contain pattern characters](#folder-names-that-contain-pattern-characters)).
+- `denyRead` and `allowRead` take the same globs as macOS, expanded to the entries that exist when the command is wrapped. A file that appears later is not covered.
+- A pattern with a wildcard in its first path component (`/**/*.pem`, `/opt*/keys/**`) is skipped. **A skipped pattern leaves every file it matches readable**, including the path of a `mode: "deny"` credential file. `SandboxManager.getLinuxGlobPatternWarnings()` returns the skipped entries, and `SRT_DEBUG` logs them.
+- A read-denied directory is an empty, writable directory inside the sandbox. Output written there is lost when the command exits.
+- A directory the expansion cannot list is denied whole, and nothing beneath it is bound back, `allowRead` and `allowWrite` paths included.
+- Symlinked directories are followed, and what is found is denied at its real location.
+- A link whose target cannot be inspected is not followed, so nothing behind it is denied. A link of that kind that is itself a match is still denied.
+- `denyRead: ["/"]` denies each directory in `/` except `/proc`, `/dev`, and `/sys`.
+
+Examples:
+
+- `"denyRead": ["**/build/**"]` denies reads of every `build/` directory under the current directory.
+
+[Linux](../platforms/linux.md) covers how read rules treat symbolic links, write denies on paths that do not exist yet, and profiles too large for one command line.
+
+### Windows
+
+Glob patterns are expanded to concrete paths at `initialize()`. See [Windows security model](../platforms/windows/security-model.md).
+
+### All platforms
+
+- Paths are absolute (`/home/user/.ssh`) or relative to the current working directory (`./src`).
+- `~` expands to the user's home directory.
+- A deny glob must not end in a separator, because the separator becomes part of the compiled pattern and the pattern can then match no path. `denyRead`, `denyWrite`, and a `mode: "deny"` credential file reject such an entry at config validation. Write `/data/*`, or add a `**` segment to match at any depth.
+
+#### Folder names that contain pattern characters
+
+A folder name can contain `*`, `?`, `[`, or `]` (`[WIP] project`, `notes (draft?)`). An entry with those characters is read as a pattern, and also as the path it spells when that path exists. A deny covers both readings, and an allow allows both. A folder created later counts from the next command. Write a deny for such a folder without a trailing `/**`. With it, on Linux an `allowRead` beneath the folder opens only what is created later.
+
+To name a path and nothing else, write `{ "path": "/work/*.env", "literal": true }` in place of the string. The entry is never a pattern, so it can deny a file that is not there yet. `denyRead`, `allowRead`, `allowWrite`, and `denyWrite` take this form, and `credentials.files` does not.
+
+Not covered:
+
+- On Linux, `allowWrite` and `denyWrite` still take no patterns, so a pattern beneath such a folder is skipped.
+- On Linux, a `denyRead` for a path that does not exist when the command is wrapped hides nothing in that command, marked or not.
+- On macOS, an allow that is also the name of a path allows everything beneath that path. Under `allowWrite: ["/work/*"]`, a command can create a folder named `*` in `/work` and, from the next command on, write everything in it. Under `allowRead` it can read everything in it, whatever a `denyRead` pattern covers there.
+- On Windows, `*` and `?` cannot be part of a name, so a marked path that holds one is skipped.
+
+#### For embedders
+
+The four lists of `SandboxRuntimeConfig` have type `FilesystemPathEntry[]`, which is `(string | { path: string; literal: true })[]`; use `typeof entry === 'string' ? entry : entry.path` to get a path. `getFsReadConfig()` and `getFsWriteConfig()` carry marked entries in `literalDenyOnly`, `literalAllowWithinDeny`, `literalAllowOnly`, and `literalDenyWithinAllow`, so pass those objects on whole. `writeRootsOf(getFsWriteConfig())` is every path the command may write. An empty `denyOnly` does not mean that nothing is read-denied.

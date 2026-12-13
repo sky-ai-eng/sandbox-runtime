@@ -1,0 +1,44 @@
+# Development
+
+```bash
+# Install dependencies
+npm install
+
+# Build the project
+npm run build
+
+# Run tests
+npm test
+
+# Type checking
+npm run typecheck
+
+# Lint code
+npm run lint
+
+# Format code
+npm run format
+```
+
+`npm test` runs the suite with [Bun](https://bun.sh).
+
+## Source layout
+
+| Path                           | Holds                                                                                                                            |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `src/cli.ts`                   | the `srt` command                                                                                                                |
+| `src/index.ts`                 | the library's exports                                                                                                            |
+| `src/sandbox/`                 | `sandbox-manager.ts`, one `*-sandbox-utils.ts` per platform, the HTTP and SOCKS proxies, TLS termination, and credential masking |
+| `src/utils/`                   | shared helpers                                                                                                                   |
+| `vendor/seccomp-src/`          | C source of the Linux seccomp filter and its `apply-seccomp` loader                                                              |
+| `vendor/srt-win-src/`          | Rust source of the Windows helper, `srt-win.exe`                                                                                 |
+| `vendor/java-proxy-agent-src/` | Java source of the JVM proxy agent                                                                                               |
+| `test/`                        | the test suite                                                                                                                   |
+
+## Native helpers
+
+The release workflow builds all three and bundles them into the published package.
+
+- **Seccomp filter and loader:** `npm run build:seccomp` (Linux only; needs `gcc` and `libseccomp-dev`). CI runs it before tests on each Linux architecture.
+- **JVM proxy agent:** `npm run build:java-agent` (needs a JDK 17 or later).
+- **Windows helper:** `npm run build:srt-win` (needs the Rust toolchain `rust-toolchain.toml` names).

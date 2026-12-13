@@ -3072,7 +3072,7 @@ mod tests {
         let inc = |p: &str| r.included(&names(&split_path(p)));
         assert!(inc(r"Data\Roam\npm\tool.cmd"));
         assert!(inc(r"AppData\Roaming\npm"));
-        assert!(!inc(r"Data\Roam\Anthropic"));
+        assert!(!inc(r"Data\Roam\Acme"));
         assert!(!inc(r"Data\Roam"));
         assert!(r.could_include_beneath(&names(&split_path(r"Data\Roam"))));
         assert!(r.could_include_beneath(&names(&split_path("Data"))));
@@ -3839,7 +3839,7 @@ mod tests {
             .add(r"OneDrive\f.docx")
             .add(r"stray.txt")
             .add(".npmrc")
-            .add(r"AppData\Roaming\Anthropic\creds.json")
+            .add(r"AppData\Roaming\Acme\creds.json")
             .add(r"AppData\Roaming\Code\User\settings.json")
             .add(r"AppData\Roaming\Microsoft\Windows\Start Menu\a.lnk")
             .add(r"AppData\Roaming\npm\tool.cmd")
@@ -3872,7 +3872,7 @@ mod tests {
             "OneDrive",
             "stray.txt",
             ".vscode",
-            r"AppData\Roaming\Anthropic",
+            r"AppData\Roaming\Acme",
             r"AppData\Roaming\Code",
             r"AppData\Roaming\Microsoft\Windows",
             r"AppData\Local\SomeApp\data.bin",
