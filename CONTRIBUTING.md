@@ -12,6 +12,19 @@ squashed, and the pull request's title becomes the commit's subject, so the
 title follows the same form. Commits from before 0.0.84 keep the subjects they
 have.
 
+## Pull requests
+
+A new pull request opens with the template in
+`.github/pull_request_template.md`: the problem, the change, how it was
+checked, and a table of changed lines by kind. Fill the table with
+
+```bash
+npm run --silent pr-lines
+```
+
+which counts the branch against the merge base of its base branch, as GitHub's
+"Files changed" does. `npm run pr-lines -- --help` lists its flags.
+
 ## Releases
 
 Releases are cut by [release-please](https://github.com/googleapis/release-please).
