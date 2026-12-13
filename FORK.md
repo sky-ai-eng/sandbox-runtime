@@ -2,12 +2,12 @@
 
 `sky-ai-eng/sandbox-runtime` is a fork of
 [`anthropics/sandbox-runtime`](https://github.com/anthropics/sandbox-runtime).
-It carries a small number of changes on top of upstream's releases. The rest
-of this repository, the README included, is upstream's.
+It is developed on its own from upstream's 0.0.83 release. The README is still
+upstream's, and describes this fork except where this file says otherwise.
 
 ## What it carries
 
-`main` is an upstream release plus this fork's own commits. To list them:
+To list this fork's own commits:
 
 ```bash
 git remote add upstream https://github.com/anthropics/sandbox-runtime.git
@@ -15,13 +15,11 @@ git fetch upstream --tags
 git log --oneline --no-merges "$(git describe --tags --abbrev=0 upstream/main)"..main
 ```
 
-Each release's notes list them too.
-
 ## Releases
 
-A release is a tag `v<upstream version>-sky.<n>`, such as `v0.0.83-sky.1`: the
-upstream release it is built on, and the count of this fork's releases on that
-one. The package's `version` is the same without the `v`.
+Versions continue upstream's numbering. Upstream's last release when this
+fork began was 0.0.83, so the first release here is 0.0.84. A release's tag
+is `v<version>`.
 
 The package is not published to npm. The release workflow builds it with its
 native helpers, as upstream's does, and attaches two files to the GitHub
@@ -31,8 +29,8 @@ release:
 - `<tarball>.integrity`, its digest in the form a lockfile's `integrity`
   field takes.
 
-The package keeps upstream's name, `@anthropic-ai/sandbox-runtime`, so a
-consumer changes where the package comes from and nothing else:
+The package has upstream's name, `@anthropic-ai/sandbox-runtime`. To install
+a release:
 
 ```bash
 npm install https://github.com/sky-ai-eng/sandbox-runtime/releases/download/v<version>/anthropic-ai-sandbox-runtime-<version>.tgz
@@ -45,11 +43,9 @@ version.
 
 ## Following upstream
 
-A new upstream release is merged into `main` from its tag, in a pull request
-merged with a merge commit. `main` is never rebased or force-pushed.
-
-A change that is useful to every user of the runtime is offered upstream as
-well, and dropped here once a release this fork is built on has it.
+If upstream releases again, its release is merged into `main` from its tag,
+in a pull request merged with a merge commit. `main` is never rebased or
+force-pushed.
 
 ## Commits
 
