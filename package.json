@@ -78,7 +78,7 @@
     "network-filtering",
     "filesystem-restrictions"
   ],
-  "author": "SkyAI Engineering",
+  "author": "Aidan Allchin",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
