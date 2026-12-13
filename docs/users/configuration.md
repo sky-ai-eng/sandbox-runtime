@@ -47,22 +47,43 @@ A program that embeds the library passes the same structure to `SandboxManager.i
 
 - [Network rules](network.md) covers every `network.*` option.
 - [Filesystem rules](filesystem.md) covers every `filesystem.*` option and the path syntax.
-- [Files that are always write-protected](protected-files.md) covers `mandatoryDenySearchDepth` and `filesystem.allowGitmodules`.
+- [Files that are always write-protected](protected-files.md) covers `mandatoryDenySearchDepth`, `filesystem.allowGitConfig`, and `filesystem.allowGitmodules`.
 
 ## Other options
 
-- `ignoreViolations` - Object mapping command patterns to arrays of paths where violations should be ignored
-- `enableWeakerNestedSandbox` - Enable weaker sandbox mode for Docker environments (boolean, default: false)
-- `allowNestedUserNamespaces` - Linux: let the sandboxed command create user namespaces of its own (boolean, default: false). By default it cannot: see [Nested user namespaces](../platforms/linux.md#nested-user-namespaces). Turn it on only where the commands run have to sandbox themselves that way (a browser with its namespace sandbox, rootless podman or buildah, a nested bubblewrap, `unshare -r` in a build script), and treat `denyWrite` and the mandatory denies as not holding against any command run under it. It can be given for a single command, in the configuration passed to `wrapWithSandbox`.
-- `javaAgentJarPath` - macOS/Linux: absolute path to `srt-proxy-agent.jar`, the JVM agent injected via `JAVA_TOOL_OPTIONS` (see [JVM tools](network.md#jvm-tools-macos-and-linux)). Only needed by consumers that bundle sandbox-runtime and ship the jar separately; a normal npm install finds it under `vendor/java-proxy-agent/`.
-- `enableWeakerNetworkIsolation` - Allow access to `com.apple.trustd.agent` in the macOS sandbox (boolean, default: false). This is needed for Go programs (`gh`, `gcloud`, `terraform`, `kubectl`, etc.) to verify TLS certificates when using `httpProxyPort` with a MITM proxy and custom CA. **Security warning:** enabling this opens a potential data exfiltration vector through the trustd service.
-- `allowPty` - macOS only: allow pseudo-terminal operations (boolean, default: false). The seatbelt profile then carries `(allow pseudo-tty)` plus read, write and `ioctl` on `/dev/ptmx` and `/dev/ttys*`, which a command that allocates a pty of its own needs. Not read on Linux or Windows.
-- `bwrapPath` - Linux only: absolute path to the `bwrap` (bubblewrap) binary, used instead of resolving `bwrap` on `PATH`. A path that is not executable is a dependency error, and no `PATH` lookup is tried after it.
-- `socatPath` - Linux only: absolute path to the `socat` binary, used instead of resolving `socat` on `PATH`, with the same rule for a path that is not executable.
-- `seccomp` - Linux only: `applyPath` points at the `apply-seccomp` binary to use instead of the packaged one, which is still used when nothing exists at that path. `argv0` invokes it as a multicall binary that dispatches on the `ARGV0` environment variable; `applyPath` is then used verbatim (no existence check) and must resolve inside the bubblewrap namespace.
-- `ripgrep` - Linux only: how to invoke ripgrep for the deny-path scan (default: `{ "command": "rg" }`). `args` are passed before srt's own arguments, and `argv0` overrides `argv[0]` for a multicall binary.
-- `git.safeDirectories` - Directories git should treat as `safe.directory` inside the sandbox, where the working tree is owned by another user — the repository top level when the command runs from a subdirectory, say. Injected through `GIT_CONFIG_*` environment variables, and it grants no write access of its own.
-- `credentials` - Environment variables (`credentials.envVars`) and files (`credentials.files`) the sandboxed command must not read the real values of. `mode: "deny"` withholds the value; `mode: "mask"` puts a sentinel in its place inside the sandbox and has the proxy substitute the real value back on egress to the hosts that entry's `injectHosts` lists (default: `network.allowedDomains`). Masking requires `network.tlsTerminate`, so the real value only leaves over a verified TLS connection, unless `credentials.allowPlaintextInject` opts out. Files are masked on Linux only; macOS denies a masked file instead.
-- `allowAppleEvents` - Allow sending Apple Events and Launch Services open requests from the macOS sandbox (boolean, default: false). Without this, commands like `open`, `osascript`, and anything that opens URLs or scripts other apps via AppleScript fail with AppleScript error `-600` ("Application isn't running") or LaunchServices errors (`-10822`, `-54`). **Security warning:** enabling this means the sandbox no longer provides code-execution isolation. A sandboxed command can launch other applications via `open` with no user prompt, and anything it launches runs outside the sandbox's filesystem and network restrictions; scripting already-running apps via Apple Events is additionally gated by the user's per-app TCC automation consent. Embedders should only source this option from trusted user-level configuration — never from project-local files in a checked-out repository, which would let an attacker-authored project elevate its own sandbox permissions.
+| Option                         | Platform     | Default                  | Meaning                                                                                                                                         |
+| ------------------------------ | ------------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ignoreViolations`             | All          | none                     | Object mapping command patterns to arrays of paths where violations are ignored.                                                                |
+| `enableWeakerNestedSandbox`    | Linux        | `false`                  | Weaker sandbox mode for Docker environments.                                                                                                    |
+| `allowNestedUserNamespaces`    | Linux        | `false`                  | Let the sandboxed command create user namespaces of its own. See [note](#allownestedusernamespaces).                                            |
+| `enableWeakerNetworkIsolation` | macOS        | `false`                  | Allow access to `com.apple.trustd.agent`. See [warning](#enableweakernetworkisolation).                                                         |
+| `allowAppleEvents`             | macOS        | `false`                  | Allow Apple Events and Launch Services open requests. See [warning](#allowappleevents).                                                         |
+| `allowPty`                     | macOS        | `false`                  | Allow pseudo-terminal operations (`/dev/ptmx`, `/dev/ttys*`). Not read on Linux or Windows.                                                     |
+| `javaAgentJarPath`             | macOS, Linux | packaged jar             | Absolute path to `srt-proxy-agent.jar` (see [JVM tools](network.md#jvm-tools-macos-and-linux)). Needed only if you ship the jar separately.     |
+| `bwrapPath`                    | Linux        | `bwrap` on `PATH`        | Absolute path to the `bwrap` (bubblewrap) binary. A non-executable path is a dependency error.                                                  |
+| `socatPath`                    | Linux        | `socat` on `PATH`        | Absolute path to the `socat` binary. A non-executable path is a dependency error.                                                               |
+| `seccomp`                      | Linux        | packaged `apply-seccomp` | Object: `applyPath` and `argv0` select the `apply-seccomp` binary. See [note](#seccomp).                                                        |
+| `ripgrep`                      | Linux        | `{ "command": "rg" }`    | How to invoke ripgrep for the deny-path scan. `args` are passed before srt's own arguments. `argv0` overrides `argv[0]` for a multicall binary. |
+| `git.safeDirectories`          | All          | none                     | Directories git treats as `safe.directory` inside the sandbox, for a working tree owned by another user. Grants no write access.                |
+| `credentials`                  | All          | none                     | Environment variables and files whose real values the command must not read. See [note](#credentials).                                          |
+| `windows`                      | Windows      | none                     | The backend, the proxy port range, and the path to `srt-win`. See [Windows configuration](../platforms/windows/configuration.md).               |
 
-- `windows` - Windows only: the backend, the proxy port range, and the path to `srt-win`. See [Windows configuration](../platforms/windows/configuration.md).
+### `allowNestedUserNamespaces`
+
+Turn it on only where commands must sandbox themselves, such as a browser, rootless podman or buildah, or a nested bubblewrap. See [Nested user namespaces](../platforms/linux.md#nested-user-namespaces). **Security warning:** `denyWrite` and the mandatory denies do not hold against the command. It can be set for one command in the configuration passed to `wrapWithSandbox`.
+
+### `enableWeakerNetworkIsolation`
+
+Go programs (`gh`, `gcloud`, `terraform`, `kubectl`) need it to verify TLS certificates with `httpProxyPort`, a MITM proxy, and a custom CA. **Security warning:** it opens a potential data exfiltration vector through the trustd service.
+
+### `allowAppleEvents`
+
+Without it, `open`, `osascript`, and anything that scripts other apps fail with AppleScript error `-600` or LaunchServices errors (`-10822`, `-54`). **Security warning:** the sandbox then no longer isolates code execution, because a command can launch applications that run outside its restrictions. Embedders should take this option only from trusted user-level configuration, never from project files in a checked-out repository.
+
+### `seccomp`
+
+`argv0` invokes the binary as a multicall binary. `applyPath` is then used as given, with no existence check, and must resolve inside the bubblewrap namespace.
+
+### `credentials`
+
+Each entry in `credentials.envVars` and `credentials.files` has a `mode`: `"deny"` withholds the value, and `"mask"` substitutes a sentinel that the proxy swaps for the real value on egress to the entry's `injectHosts` (default: `network.allowedDomains`). Masking requires `network.tlsTerminate` unless `credentials.allowPlaintextInject` opts out. macOS denies a masked file instead of masking it.

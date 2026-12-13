@@ -4,11 +4,11 @@
 
 ## Filesystem
 
-| Platform | Mechanism |
-| --- | --- |
-| macOS | `sandbox-exec` with a Seatbelt profile generated from the configuration |
-| Linux | bubblewrap, which bind-mounts paths read-only or read-write and mounts over read-denied paths |
-| Windows | inheriting explicit ACEs for the sandbox account on the configured paths, and a write-restricted token |
+| Platform | Mechanism                                                                                              |
+| -------- | ------------------------------------------------------------------------------------------------------ |
+| macOS    | `sandbox-exec` with a Seatbelt profile generated from the configuration                                |
+| Linux    | bubblewrap, which bind-mounts paths read-only or read-write and mounts over read-denied paths          |
+| Windows  | inheriting explicit ACEs for the sandbox account on the configured paths, and a write-restricted token |
 
 Reads are allowed everywhere by default, and writes are denied everywhere by default. [Filesystem rules](../users/filesystem.md) describes the options. Some files stay write-protected whatever the configuration says: see [Files that are always write-protected](../users/protected-files.md).
 

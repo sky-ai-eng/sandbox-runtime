@@ -1554,7 +1554,7 @@ describe.if(isSupportedPlatform)(
               timeout: 10000,
             })
 
-            // Run cleanup (as the CLI / Claude Code would)
+            // Run cleanup (as the CLI or an embedding program would)
             cleanupBwrapMountPoints()
 
             // Verify no ghost dotfiles were left behind

@@ -24,16 +24,16 @@ npm run format
 
 ## Source layout
 
-| Path | Holds |
-| --- | --- |
-| `src/cli.ts` | the `srt` command |
-| `src/index.ts` | the library's exports |
-| `src/sandbox/` | `sandbox-manager.ts`, one `*-sandbox-utils.ts` per platform, the HTTP and SOCKS proxies, TLS termination, and credential masking |
-| `src/utils/` | shared helpers |
-| `vendor/seccomp-src/` | C source of the Linux seccomp filter and its `apply-seccomp` loader |
-| `vendor/srt-win-src/` | Rust source of the Windows helper, `srt-win.exe` |
-| `vendor/java-proxy-agent-src/` | Java source of the JVM proxy agent |
-| `test/` | the test suite |
+| Path                           | Holds                                                                                                                            |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `src/cli.ts`                   | the `srt` command                                                                                                                |
+| `src/index.ts`                 | the library's exports                                                                                                            |
+| `src/sandbox/`                 | `sandbox-manager.ts`, one `*-sandbox-utils.ts` per platform, the HTTP and SOCKS proxies, TLS termination, and credential masking |
+| `src/utils/`                   | shared helpers                                                                                                                   |
+| `vendor/seccomp-src/`          | C source of the Linux seccomp filter and its `apply-seccomp` loader                                                              |
+| `vendor/srt-win-src/`          | Rust source of the Windows helper, `srt-win.exe`                                                                                 |
+| `vendor/java-proxy-agent-src/` | Java source of the JVM proxy agent                                                                                               |
+| `test/`                        | the test suite                                                                                                                   |
 
 ## Native helpers
 
