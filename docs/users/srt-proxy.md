@@ -309,7 +309,7 @@ service only to itself.
 
 These are fixed in srt-proxy. SRT's full sandbox mode sets the tunnel cap and
 the handshake deadline with `network.tlsTerminate.maxTunnels` and
-`handshakeTimeoutMs` (see the [README](../README.md#tls-termination)).
+`handshakeTimeoutMs` (see [TLS termination options](network.md#tls-termination-options)).
 
 A slow upstream holds back the client's upload, and a slow client holds back
 the upstream's response, rather than the proxy buffering either. Under Bun,

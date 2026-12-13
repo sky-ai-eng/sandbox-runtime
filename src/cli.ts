@@ -27,7 +27,7 @@ function getDefaultConfigPath(): string {
  * rather than a runtime require, so a single-file build (`bun build
  * --compile`) embeds it instead of looking for a package.json beside the
  * binary. There is still no fallback: a plausible-looking wrong version is
- * worse than failing, because the README pins behaviour to specific releases.
+ * worse than failing.
  */
 function getPackageVersion(): string {
   return pkg.version
@@ -352,7 +352,7 @@ async function main(): Promise<void> {
     .option(
       '--control-fd <fd>',
       'read config updates from an inherited file descriptor >= 3 (JSON lines ' +
-        'protocol; give srt a dedicated read-only end — see the README)',
+        'protocol; give srt a dedicated read-only end — see docs/users/cli.md)',
       parseControlFd,
     )
     .allowUnknownOption()

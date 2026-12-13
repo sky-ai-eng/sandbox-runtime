@@ -3499,8 +3499,8 @@ async function generateFilesystemArgs(
  * This implementation uses a custom apply-seccomp binary to block Unix domain socket
  * creation for user commands while allowing network infrastructure:
  *
- * The two stages are described in README.md, "Unix Socket Restrictions
- * (Linux)".
+ * The two stages are described in docs/platforms/linux.md, "Unix socket
+ * blocking".
  *
  * This solves the conflict between:
  * - Security: Blocking arbitrary Unix socket creation in user commands
@@ -3882,8 +3882,8 @@ export async function wrapCommandWithSandboxLinux(
     // apply-seccomp obtains CAP_SYS_ADMIN for its nested PID+mount unshare
     // by creating a nested user namespace. This requires the host to permit
     // capability-bearing unprivileged user namespaces (the same requirement
-    // bwrap itself has when not installed setuid). See README for the
-    // Ubuntu 24.04 sysctl if AppArmor restricts this.
+    // bwrap itself has when not installed setuid). See docs/platforms/linux.md
+    // for the Ubuntu 24.04 sysctl if AppArmor restricts this.
 
     // ========== COMMAND ==========
     // Use the user's shell (zsh, bash, etc.) to ensure aliases/snapshots work

@@ -914,14 +914,21 @@ describe('WINDOWS_INSTALL_COMMAND (pure, all platforms)', () => {
     expect(new Set(Object.values(pkg.bin)).size).toBe(1)
   })
 
-  it('is the only spelling in src/ and the README', () => {
+  it('is the only spelling in src/, the README and docs/', () => {
     const otherSpelling =
       /npx\s+(-\S+\s+)*sandbox-runtime|(?<!@sky-ai-eng\/)sandbox-runtime\s+windows-/
     const sources = fs
       .readdirSync(join(repoRoot, 'src'), { recursive: true, encoding: 'utf8' })
       .filter(file => file.endsWith('.ts'))
       .map(file => join('src', file))
-    const offenders = ['README.md', ...sources].filter(file =>
+    const docs = fs
+      .readdirSync(join(repoRoot, 'docs'), {
+        recursive: true,
+        encoding: 'utf8',
+      })
+      .filter(file => file.endsWith('.md'))
+      .map(file => join('docs', file))
+    const offenders = ['README.md', ...docs, ...sources].filter(file =>
       otherSpelling.test(readFileSync(join(repoRoot, file), 'utf8')),
     )
     expect(offenders).toEqual([])

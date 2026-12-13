@@ -1,6 +1,8 @@
 # Contributing
 
 The package is `@sky-ai-eng/sandbox-runtime`.
+[docs/contributors/development.md](docs/contributors/development.md) covers
+building and testing.
 
 ## Commits
 
