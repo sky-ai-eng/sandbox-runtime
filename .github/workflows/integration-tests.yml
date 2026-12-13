@@ -15,6 +15,8 @@ jobs:
   integration-tests:
     name: Tests (${{ matrix.os }} / ${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    # The slowest leg takes about 15 minutes.
+    timeout-minutes: 45
 
     strategy:
       fail-fast: false
@@ -417,10 +419,26 @@ jobs:
           echo "Testing bwrap namespace creation..."
           bwrap --unshare-pid --unshare-user --cap-drop ALL --ro-bind / / --proc /proc true
 
+      # ripgrep's own release has a binary for both architectures. Homebrew
+      # has none for Intel macOS, and builds Rust first to build one. zsh is
+      # part of macOS.
       - name: Install system dependencies (macOS)
         if: matrix.os == 'macos'
+        timeout-minutes: 5
+        env:
+          RIPGREP_VERSION: 16.0.0
+          RIPGREP_TARGET: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}-apple-darwin
+          RIPGREP_SHA256: ${{ matrix.arch == 'arm64' && '5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1' || 'aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa' }}
         run: |
-          brew install ripgrep zsh
+          name="ripgrep-$RIPGREP_VERSION-$RIPGREP_TARGET"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/BurntSushi/ripgrep/releases/download/$RIPGREP_VERSION/$name.tar.gz"
+          echo "$RIPGREP_SHA256  $RUNNER_TEMP/$name.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          sudo mkdir -p /usr/local/bin
+          sudo install -m 0755 "$RUNNER_TEMP/$name/rg" /usr/local/bin/rg
+          rg --version
+          zsh --version
 
       - name: Install Node dependencies
         if: matrix.os != 'windows'
