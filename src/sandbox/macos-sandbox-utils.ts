@@ -612,6 +612,9 @@ function generateReadDenyUnlinkRules(
     }
   }
 
+  // TODO(SRT-12): the directory levels a glob runs through below its static
+  // prefix are not re-denied, so renaming one inside a write root moves the
+  // denied path out of the pattern (`**/.aws/credentials`: `mv x/.aws x/a`).
   return renderRule('deny', ['file-write-unlink'], filters, logTag)
 }
 
@@ -902,6 +905,8 @@ function globLevelFilters(entry: GlobPathEntry): string[] {
   for (const token of parseGlob(entry.path.slice(literal.length))) {
     // An empty level is the bounding directory, which moveBlockingFilters
     // already pins by name.
+    // TODO(SRT-11): a directory a `**` spans that holds an existing protected
+    // path can be moved out of the region and back; Linux pins it.
     if (
       token.kind === GlobTokenKind.Separator &&
       level !== '' &&
