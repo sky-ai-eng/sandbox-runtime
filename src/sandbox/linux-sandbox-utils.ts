@@ -543,6 +543,75 @@ export function unreadableDirectories(
 }
 
 /**
+ * The repositories git keeps for the submodules of the repository whose git
+ * directory is `gitDir`, at any depth, and the directories of this user's own
+ * among them that cannot be looked into, which the caller denies whole.
+ *
+ * A submodule's repository is `<gitDir>/modules/<name>`, where the name may
+ * hold slashes, and its own submodules are in its `modules` in turn
+ * (`modules/a/modules/b`). A directory there is taken for a repository when
+ * it holds a file named HEAD, as the scan knows one by its `.git/HEAD`, and
+ * nothing else in a repository is looked at, so neither its objects are read
+ * nor a ref named HEAD mistaken for one. Links are not followed, as the scan
+ * follows none.
+ */
+function submoduleRepositories(gitDir: string): {
+  repositories: string[]
+  unreadable: string[]
+} {
+  const repositories: string[] = []
+  const unreadable: string[] = []
+  // THREAT: what cannot be listed could hold a repository, and its mode is
+  // this user's to give back from inside. What cannot be looked at, because
+  // what holds it cannot be searched, is stood in for by the directory above
+  // it, as in unreadableDirectories.
+  const standIn = (unlisted: string): string | undefined => {
+    for (const dir of [unlisted, path.dirname(unlisted)]) {
+      try {
+        const stat = fs.lstatSync(dir)
+        return stat.isDirectory() && stat.uid === process.getuid?.()
+          ? dir
+          : undefined
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EACCES') return undefined
+      }
+    }
+    return undefined
+  }
+  // A `modules` directory is never a repository itself; what is below it may be.
+  const pending = [{ dir: path.join(gitDir, 'modules'), modules: true }]
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { dir, modules } = next
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EACCES') {
+        const denied = standIn(dir)
+        if (denied !== undefined) unreadable.push(denied)
+      }
+      continue
+    }
+    const holdsHead = entries.some(
+      entry =>
+        !entry.isDirectory() &&
+        normalizeCaseForComparison(entry.name) === 'head',
+    )
+    if (!modules && holdsHead) {
+      repositories.push(dir)
+      pending.push({ dir: path.join(dir, 'modules'), modules: true })
+      continue
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        pending.push({ dir: path.join(dir, entry.name), modules: false })
+      }
+    }
+  }
+  return { repositories, unreadable }
+}
+
+/**
  * Get mandatory deny paths using ripgrep (Linux only).
  * Uses a SINGLE ripgrep call with multiple glob patterns for efficiency.
  * With --max-depth limiting, this is fast enough to run on each command without memoization.
@@ -639,6 +708,9 @@ async function linuxGetMandatoryDenyPaths(
     '.git/config',
     '.git/HEAD',
   ].map(name => normalizeCaseForComparison(name).split('/'))
+  // The git directories of the repositories found, whose submodules' are
+  // looked for below.
+  const gitDirs = new Set([path.join(cwd, '.git')])
   for (const match of matches) {
     const segments = path
       .relative(cwd, path.resolve(cwd, match))
@@ -664,9 +736,24 @@ async function linuxGetMandatoryDenyPaths(
     }
     if (at > deepest) continue
     const found = segments.slice(0, at + length)
-    if (lower[at] === '.git' && lower[at + 1] === 'head')
-      found[at + 1] = 'hooks'
+    if (lower[at] === '.git') {
+      gitDirs.add(path.join(cwd, ...found.slice(0, at + 1)))
+      if (lower[at + 1] === 'head') found[at + 1] = 'hooks'
+    }
     denyPaths.push(path.join(cwd, ...found))
+  }
+
+  // Not bounded by maxDepth, which bounds how much of the tree the scan reads:
+  // this reads only each repository's `modules`, and a submodule's repository
+  // lies three levels below its superproject's .git, or more. Only what is
+  // there now is found, as with the scan.
+  for (const gitDir of gitDirs) {
+    const { repositories, unreadable } = submoduleRepositories(gitDir)
+    denyPaths.push(...unreadable)
+    for (const repository of repositories) {
+      denyPaths.push(path.join(repository, 'hooks'))
+      if (!allowGitConfig) denyPaths.push(path.join(repository, 'config'))
+    }
   }
 
   return [...new Set(denyPaths)]
