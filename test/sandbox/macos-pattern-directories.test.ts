@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { wrapCommandWithSandboxMacOS } from '../../src/sandbox/macos-sandbox-utils.js'
 import type { FsWriteRestrictionConfig } from '../../src/sandbox/sandbox-schemas.js'
 import { isMacOS, isWindows } from '../helpers/platform.js'
@@ -213,11 +213,12 @@ describe.if(isMacOS)(
     })
 
     it('keeps a directory from being moved into the place of one', () => {
+      // Filled outside the sandbox, so that the move is what is refused.
       const filled = join(OUTSIDE, 'new')
+      mkdirSync(join(filled, 'secrets'), { recursive: true })
+      writeFileSync(join(filled, 'secrets', 'key'), 'x')
 
-      const status = run(
-        `mkdir -p '${filled}/secrets' && echo x > '${filled}/secrets/key' && mv '${filled}' '${join(DATA, 'new')}'`,
-      )
+      const status = run(`mv '${filled}' '${join(DATA, 'new')}'`)
 
       expect(status).not.toBe(0)
       expect(existsSync(join(DATA, 'new'))).toBe(false)
@@ -242,13 +243,31 @@ describe.if(isMacOS)(
 
     it('keeps a .git from being moved into the place of one in a directory that has none', () => {
       mkdirSync(join(ALLOWED, 'plain'))
+      mkdirSync(join(ALLOWED, 'gitdir', 'hooks'), { recursive: true })
+      writeFileSync(join(ALLOWED, 'gitdir', 'hooks', 'pre-commit'), 'x')
 
-      const status = run(
-        `mkdir -p gitdir/hooks && echo x > gitdir/hooks/pre-commit && mv gitdir plain/.git`,
-      )
+      const status = run(`mv gitdir plain/.git`)
 
       expect(status).not.toBe(0)
       expect(existsSync(join(ALLOWED, 'plain', '.git'))).toBe(false)
+    })
+
+    it('refuses making a directory the patterns run through, and makes any other', () => {
+      mkdirSync(join(ALLOWED, 'plain'))
+
+      for (const dir of [
+        'plain/.git',
+        'plain/.claude',
+        'plain/.vscode',
+        join(DATA, 'new'),
+      ]) {
+        expect({ dir, status: run(`mkdir '${dir}'`) }).not.toEqual({
+          dir,
+          status: 0,
+        })
+        expect(existsSync(resolve(ALLOWED, dir))).toBe(false)
+      }
+      expect(run(`mkdir plain/other '${DATA}/app/other'`)).toBe(0)
     })
 
     it('still makes a .git that is a file', () => {

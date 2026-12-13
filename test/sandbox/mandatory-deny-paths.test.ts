@@ -335,9 +335,12 @@ describe.if(isSupportedPlatform)(
           join(TEST_DIR, repository, '.git', 'HEAD'),
           'ref: refs/heads/main',
         )
+        // Filled outside the sandbox, so that the move is what is refused.
+        mkdirSync(join(TEST_DIR, 'hooks-aside'), { recursive: true })
+        writeFileSync(join(TEST_DIR, 'hooks-aside', 'pre-commit'), 'x')
 
         const result = await runSandboxed(
-          `mkdir hooks-aside && echo x > hooks-aside/pre-commit && mv hooks-aside '${repository}/.git/hooks'`,
+          `mv hooks-aside '${repository}/.git/hooks'`,
         )
 
         expect(result.success).toBe(false)
@@ -345,7 +348,7 @@ describe.if(isSupportedPlatform)(
       })
 
       it('still renames a directory that holds no protected path', async () => {
-        mkdirSync(join(TEST_DIR, 'plain'))
+        mkdirSync(join(TEST_DIR, 'plain'), { recursive: true })
         writeFileSync(join(TEST_DIR, 'plain', 'file.txt'), ORIGINAL_CONTENT)
 
         const result = await runSandboxed(`mv plain plain-renamed`)
@@ -358,7 +361,7 @@ describe.if(isSupportedPlatform)(
 
       it('still renames and removes a .git that is a file', async () => {
         // A worktree's or a submodule's: git rewrites and removes it.
-        mkdirSync(join(TEST_DIR, 'worktree'))
+        mkdirSync(join(TEST_DIR, 'worktree'), { recursive: true })
         writeFileSync(
           join(TEST_DIR, 'worktree', '.git'),
           'gitdir: /nonexistent/.git/worktrees/worktree\n',
