@@ -47,7 +47,7 @@ A program that embeds the library passes the same structure to `SandboxManager.i
 
 - [Network rules](network.md) covers every `network.*` option.
 - [Filesystem rules](filesystem.md) covers every `filesystem.*` option and the path syntax.
-- [Files that are always write-protected](protected-files.md) covers `mandatoryDenySearchDepth`, `filesystem.allowGitConfig`, and `filesystem.allowGitmodules`.
+- [Files that are always write-protected](protected-files.md) covers `mandatoryDenySearchDepth`, `filesystem.allowGitConfig`, `filesystem.allowGitmodules`, and `filesystem.allowIdeDirectories`.
 
 ## Other options
 

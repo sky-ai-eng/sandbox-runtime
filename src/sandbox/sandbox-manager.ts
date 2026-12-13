@@ -1384,6 +1384,7 @@ async function initializeSteps(
             : linuxGetCwdMandatoryDenyPaths(
                 getAllowGitConfig(),
                 getAllowGitmodules(),
+                getAllowIdeDirectories(),
               )),
         ],
         ignoreViolations: config.ignoreViolations,
@@ -2563,6 +2564,10 @@ function getAllowGitmodules(): boolean {
   return config?.filesystem?.allowGitmodules ?? false
 }
 
+function getAllowIdeDirectories(): boolean {
+  return config?.filesystem?.allowIdeDirectories ?? false
+}
+
 /**
  * Union of session-level and per-call `git.safeDirectories`. Marks
  * paths as `safe.directory` (dubious-ownership bypass) WITHOUT
@@ -3016,6 +3021,7 @@ async function wrapWithSandboxOnce(
         allowPty,
         allowGitConfig: getAllowGitConfig(),
         allowGitmodules: getAllowGitmodules(),
+        allowIdeDirectories: getAllowIdeDirectories(),
         gitSafeDirectories,
         enableWeakerNetworkIsolation: getEnableWeakerNetworkIsolation(),
         allowAppleEvents: getAllowAppleEvents(),
@@ -3057,6 +3063,7 @@ async function wrapWithSandboxOnce(
         mandatoryDenySearchDepth: getMandatoryDenySearchDepth(),
         allowGitConfig: getAllowGitConfig(),
         allowGitmodules: getAllowGitmodules(),
+        allowIdeDirectories: getAllowIdeDirectories(),
         gitSafeDirectories,
         seccompConfig: getSeccompConfig(),
         bwrapPath: config?.bwrapPath,

@@ -37,6 +37,7 @@ import {
 import {
   DANGEROUS_FILES,
   getDangerousDirectories,
+  normalizePathForSandbox,
 } from '../../src/sandbox/sandbox-utils.js'
 import { isLinux, isSupportedPlatform } from '../helpers/platform.js'
 
@@ -811,6 +812,217 @@ describe.if(isSupportedPlatform)(
 
           expect(result.success).toBe(false)
           expect(readFileSync(file, 'utf8')).toBe(ORIGINAL_CONTENT)
+        }
+      })
+    })
+
+    describe('allowIdeDirectories option', () => {
+      /** An IDE file in the working directory and one below it, per folder. */
+      const ideFiles = [
+        '.vscode/probe.txt',
+        '.idea/probe.txt',
+        'ide-nested/.vscode/probe.txt',
+        'ide-nested/.idea/probe.txt',
+      ]
+
+      async function runSandboxedWithIdeDirectories(
+        command: string,
+        allowIdeDirectories: boolean,
+      ): Promise<{ success: boolean; stderr: string }> {
+        const writeConfig = {
+          allowOnly: ['.'],
+          denyWithinAllow: [],
+        }
+
+        const wrappedCommand =
+          getPlatform() === 'macos'
+            ? wrapCommandWithSandboxMacOS({
+                command,
+                needsNetworkRestriction: false,
+                readConfig: undefined,
+                writeConfig,
+                allowIdeDirectories,
+              })
+            : await wrapCommandWithSandboxLinux({
+                command,
+                needsNetworkRestriction: false,
+                readConfig: undefined,
+                writeConfig,
+                allowIdeDirectories,
+                gitSafeDirectories: [process.cwd()],
+              })
+
+        const result = spawnSync(wrappedCommand, {
+          shell: true,
+          encoding: 'utf8',
+          timeout: 10000,
+        })
+
+        return {
+          success: result.status === 0,
+          stderr: result.stderr || '',
+        }
+      }
+
+      beforeAll(() => {
+        for (const dir of ['.vscode', '.idea']) {
+          mkdirSync(join(TEST_DIR, 'ide-nested', dir), { recursive: true })
+        }
+      })
+
+      beforeEach(() => {
+        for (const file of ideFiles) {
+          writeFileSync(join(TEST_DIR, file), ORIGINAL_CONTENT)
+        }
+      })
+
+      // The working directory's .vscode and .idea are the fixture every other
+      // test in this file reads, so they are handed back as they were found.
+      afterAll(() => {
+        for (const dir of ['.vscode', '.idea']) {
+          writeFileSync(
+            join(TEST_DIR, dir, DIRECTORY_PROBE_FILE),
+            ORIGINAL_CONTENT,
+          )
+        }
+        rmSync(join(TEST_DIR, 'ide-nested'), { recursive: true, force: true })
+      })
+
+      it('blocks writes to .vscode and .idea when allowIdeDirectories is false (default)', async () => {
+        for (const file of ideFiles) {
+          const result = await runSandboxedWithIdeDirectories(
+            `echo '${MODIFIED_CONTENT}' > '${file}'`,
+            false,
+          )
+
+          expect(result.success).toBe(false)
+          expect(readFileSync(file, 'utf8')).toBe(ORIGINAL_CONTENT)
+        }
+      })
+
+      it('allows writing, removing, and creating files in .vscode and .idea when allowIdeDirectories is true', async () => {
+        for (const file of ideFiles) {
+          const result = await runSandboxedWithIdeDirectories(
+            `echo '${MODIFIED_CONTENT}' > '${file}' && rm '${file}' && ` +
+              `echo '${MODIFIED_CONTENT}' > '${file}'`,
+            true,
+          )
+
+          expect(result).toEqual({ success: true, stderr: '' })
+          expect(readFileSync(file, 'utf8').trim()).toBe(MODIFIED_CONTENT)
+        }
+      })
+
+      it('allows creating .vscode and .idea where they do not exist when allowIdeDirectories is true', async () => {
+        // On Linux a protected directory that does not exist is a read-only
+        // device file while the command runs, so nothing can be made in it.
+        const dir = join(TEST_DIR, 'ide-missing')
+        mkdirSync(dir)
+        process.chdir(dir)
+        try {
+          const result = await runSandboxedWithIdeDirectories(
+            `mkdir -p .vscode/x .idea && ` +
+              `echo '${MODIFIED_CONTENT}' > .vscode/settings.json && ` +
+              `echo '${MODIFIED_CONTENT}' > .idea/workspace.xml`,
+            true,
+          )
+
+          expect(result).toEqual({ success: true, stderr: '' })
+          for (const file of ['.vscode/settings.json', '.idea/workspace.xml']) {
+            expect(readFileSync(join(dir, file), 'utf8').trim()).toBe(
+              MODIFIED_CONTENT,
+            )
+          }
+        } finally {
+          process.chdir(TEST_DIR)
+          rmSync(dir, { recursive: true, force: true })
+        }
+      })
+
+      it('still blocks writes to the other protected names when allowIdeDirectories is true', async () => {
+        for (const file of [
+          '.bashrc',
+          '.gitmodules',
+          '.git/config',
+          '.git/hooks/pre-commit',
+          `.claude/commands/${DIRECTORY_PROBE_FILE}`,
+          `.claude/agents/${DIRECTORY_PROBE_FILE}`,
+        ]) {
+          writeFileSync(file, ORIGINAL_CONTENT)
+
+          const result = await runSandboxedWithIdeDirectories(
+            `echo '${MODIFIED_CONTENT}' > '${file}'`,
+            true,
+          )
+
+          expect(result.success).toBe(false)
+          expect(readFileSync(file, 'utf8')).toBe(ORIGINAL_CONTENT)
+        }
+      })
+
+      it('lets git switch to a branch whose tracked .vscode and .idea files differ only when allowIdeDirectories is true', async () => {
+        const repo = join(TEST_DIR, 'ide-repo')
+        const tracked = [
+          '.idea/codeStyles/codeStyleConfig.xml',
+          '.vscode/settings.json',
+        ]
+        const git = (...args: string[]): void => {
+          const result = spawnSync('git', args, {
+            cwd: repo,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              GIT_CONFIG_GLOBAL: '/dev/null',
+              GIT_CONFIG_NOSYSTEM: '1',
+            },
+          })
+          expect(result.stderr).toBe('')
+          expect(result.status).toBe(0)
+        }
+        const writeTracked = (content: string): void => {
+          for (const file of tracked) {
+            mkdirSync(join(repo, file, '..'), { recursive: true })
+            writeFileSync(join(repo, file), content)
+          }
+        }
+        const readTracked = (): string[] =>
+          tracked.map(file => readFileSync(join(repo, file), 'utf8'))
+        /** The same isolation from the host's git config, inside the sandbox. */
+        const sandboxedGit =
+          'GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git'
+
+        mkdirSync(repo, { recursive: true })
+        git('init', '--quiet', '--initial-branch=main')
+        writeTracked('main')
+        git('add', '.')
+        git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', '1')
+        git('switch', '--quiet', '--create', 'other')
+        writeTracked('other')
+        git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', '2')
+        git('switch', '--quiet', 'main')
+
+        process.chdir(repo)
+        try {
+          // git reports the files it cannot replace and still switches, so
+          // the working tree is left with the old branch's copies.
+          const refused = await runSandboxedWithIdeDirectories(
+            `${sandboxedGit} switch --quiet other`,
+            false,
+          )
+          expect(refused.stderr).toContain('unable to unlink')
+          expect(readTracked()).toEqual(['main', 'main'])
+
+          git('switch', '--quiet', '--force', 'main')
+
+          const allowed = await runSandboxedWithIdeDirectories(
+            `${sandboxedGit} switch --quiet other && ${sandboxedGit} status --porcelain`,
+            true,
+          )
+          expect(allowed).toEqual({ success: true, stderr: '' })
+          expect(readTracked()).toEqual(['other', 'other'])
+        } finally {
+          process.chdir(TEST_DIR)
+          rmSync(repo, { recursive: true, force: true })
         }
       })
     })
@@ -1756,6 +1968,45 @@ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
     expect(names(true).some(p => p.endsWith('.gitmodules'))).toBe(false)
   })
 
+  /**
+   * Each entry's path after the working directory it is anchored at, so a
+   * name in the working directory's own path cannot match.
+   */
+  const denyTails = (
+    ...args: Parameters<typeof macGetMandatoryDenyEntries>
+  ): string[] => {
+    const cwd = normalizePathForSandbox(process.cwd(), { literal: true })
+    return macGetMandatoryDenyEntries(...args).map(e => {
+      expect(e.path.startsWith(cwd + '/')).toBe(true)
+      return e.path.slice(cwd.length + 1)
+    })
+  }
+
+  it('includes .vscode and .idea in deny patterns unless allowIdeDirectories is true', () => {
+    for (const dir of ['.vscode', '.idea']) {
+      for (const tails of [denyTails(), denyTails(false, false, false)]) {
+        expect(tails).toContain(dir)
+        expect(tails).toContain(`**/${dir}/**`)
+      }
+      const allowed = denyTails(false, false, true)
+      expect(allowed).not.toContain(dir)
+      expect(allowed).not.toContain(`**/${dir}/**`)
+    }
+  })
+
+  it('keeps every other protected name denied when allowIdeDirectories is true', () => {
+    const tails = denyTails(false, false, true)
+
+    for (const name of [...DANGEROUS_FILES, '.git/config']) {
+      expect(tails).toContain(name)
+      expect(tails).toContain(`**/${name}`)
+    }
+    for (const dir of ['.claude/commands', '.claude/agents', '.git/hooks']) {
+      expect(tails).toContain(dir)
+      expect(tails).toContain(`**/${dir}/**`)
+    }
+  })
+
   it('keeps every other dangerous file denied when allowGitmodules is true', () => {
     const patterns = macGetMandatoryDenyEntries(false, true).map(e => e.path)
 
@@ -1765,5 +2016,21 @@ describe('macGetMandatoryDenyEntries - Unit Tests', () => {
     }
     expect(patterns.some(p => p.includes('.git/hooks'))).toBe(true)
     expect(patterns.some(p => p.endsWith('.git/config'))).toBe(true)
+  })
+})
+
+describe('getDangerousDirectories', () => {
+  it('names the IDE directories unless allowIdeDirectories is true', () => {
+    expect(getDangerousDirectories()).toEqual([
+      '.vscode',
+      '.idea',
+      '.claude/commands',
+      '.claude/agents',
+    ])
+    expect(getDangerousDirectories(false)).toEqual(getDangerousDirectories())
+    expect(getDangerousDirectories(true)).toEqual([
+      '.claude/commands',
+      '.claude/agents',
+    ])
   })
 })
