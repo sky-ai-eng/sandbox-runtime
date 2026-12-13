@@ -21,7 +21,7 @@ With no file at `~/.srt-settings.json`, `srt` runs with built-in defaults: no ne
 
 A settings file that exists but is empty, unreadable, or invalid is an error, and `srt` exits. It does not fall back to the defaults, because that would drop the file's `denyRead`, `allowRead`, and credential rules. The same applies to a file named with `--settings`, which must also exist.
 
-A key `srt` does not know at the top level, in `network`, or in `filesystem` makes the file invalid. This covers a misspelled key and an option from a newer release. The error names each such key with its path, for example `network.allowedDomain: unknown key`.
+An unknown key in an object that accepts only its listed keys (see [Configuration](configuration.md)) makes the file invalid, whether it is misspelled or an option from a newer release. The error names each such key with its path, for example `network.allowedDomain: unknown key`.
 
 ## Updating the configuration while the command runs
 
@@ -59,7 +59,7 @@ On Windows, a line whose file-access set (`filesystem.*` together with `credenti
 
 ### Invalid and early lines
 
-- A line that is not a valid config is reported on stderr and dropped. The previous config stays in force. The line itself goes to the debug log. A blank line is ignored silently. A line with a key `srt` does not know at the top level, in `network`, or in `filesystem` is not a valid config.
+- A line that is not a valid config is reported on stderr and dropped. The previous config stays in force. The line itself goes to the debug log. A blank line is ignored silently. An unknown key makes a line invalid exactly as it does a settings file.
 - srt starts reading once the sandbox is up, so an update written earlier waits in the channel and is not overwritten by the starting config.
 - Such a line may be read while the command is still being wrapped. It is then the config the command is wrapped with, filesystem rules included. Whether this happens depends on how long the wrap takes (on Linux, a deny glob over a large tree is long enough). A rule the command must start under belongs in the settings file.
 

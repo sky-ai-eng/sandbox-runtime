@@ -111,7 +111,7 @@ const binaryPathSchema = z
  * Schema for MITM proxy configuration
  * Allows routing specific domains through an upstream MITM proxy via Unix socket
  */
-const MitmProxyConfigSchema = z.object({
+const MitmProxyConfigSchema = z.strictObject({
   socketPath: z.string().min(1).describe('Unix socket path to the MITM proxy'),
   domains: z
     .array(domainPatternSchema)
@@ -126,7 +126,7 @@ const MitmProxyConfigSchema = z.object({
  * Used when SRT itself runs behind a corporate proxy and cannot make direct
  * outbound connections.
  */
-const ParentProxyConfigSchema = z.object({
+const ParentProxyConfigSchema = z.strictObject({
   http: z
     .string()
     .url()
@@ -273,7 +273,7 @@ const extractPatternSchema = z.string().superRefine((val, ctx) => {
  * `extract`/`decode`) currently degrades to `mode: "deny"` (the file is
  * unreadable inside the sandbox). Nor can an ACL, so on Windows it does too.
  */
-export const CredentialFileConfigSchema = z.object({
+export const CredentialFileConfigSchema = z.strictObject({
   path: filesystemPathSchema.describe(
     'Path to a credential file or directory. Supports the same path forms as ' +
       'a string in filesystem.denyRead (absolute paths and ~ expansion).',
@@ -437,7 +437,7 @@ export const CredentialFileConfigSchema = z.object({
  * the entry currently fails open — the real value stays in the sandbox
  * environment and a loud stderr warning names the variable.
  */
-export const CredentialEnvVarConfigSchema = z.object({
+export const CredentialEnvVarConfigSchema = z.strictObject({
   name: envVarNameSchema.describe('Environment variable name'),
   mode: credentialModeSchema.describe(
     'Access mode for this environment variable',
@@ -848,7 +848,7 @@ export const NetworkConfigSchema = z.strictObject({
         'names another resource to an upstream that takes the path literally.',
     ),
   tlsTerminate: z
-    .object({
+    .strictObject({
       caCertPath: z
         .string()
         .min(1)

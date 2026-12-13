@@ -2469,5 +2469,48 @@ describe('Config Validation', () => {
         { path: [], keys: ['extra'] },
       ])
     })
+
+    // Dropped, a misspelled injectHosts would leave the entry on its default,
+    // every allowed domain, and the real value would go to all of them.
+    test('are rejected in a credential entry, so a misspelled injectHosts cannot widen where the credential goes', () => {
+      const config = base()
+      expect(
+        unknownKeyIssues({
+          ...config,
+          network: { ...config.network, allowedDomains: ['api.example.com'] },
+          credentials: {
+            envVars: [
+              {
+                name: 'API_TOKEN',
+                mode: 'deny',
+                injectHost: ['api.example.com'],
+              },
+            ],
+            files: [{ path: '~/.aws/credentials', mode: 'deny', extrct: 'x' }],
+          },
+        }),
+      ).toEqual([
+        { path: ['credentials', 'files', 0], keys: ['extrct'] },
+        { path: ['credentials', 'envVars', 0], keys: ['injectHost'] },
+      ])
+    })
+
+    test.each([
+      ['tlsTerminate', { maxTunnel: 4 }, 'maxTunnel'],
+      ['parentProxy', { noproxy: 'localhost' }, 'noproxy'],
+      [
+        'mitmProxy',
+        { socketPath: '/tmp/mitm.sock', domains: ['a.example.com'], port: 1 },
+        'port',
+      ],
+    ])('are rejected in network.%s', (block, value, key) => {
+      const config = base()
+      expect(
+        unknownKeyIssues({
+          ...config,
+          network: { ...config.network, [block]: value },
+        }),
+      ).toEqual([{ path: ['network', block], keys: [key] }])
+    })
   })
 })
