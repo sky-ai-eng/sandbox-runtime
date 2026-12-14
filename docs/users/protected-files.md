@@ -32,6 +32,8 @@ $ srt 'echo "bad" > .git/hooks/pre-commit'
 - `filesystem.allowGitmodules: true` makes `.gitmodules` writable.
 - `filesystem.allowIdeDirectories: true` makes `.vscode/` and `.idea/` writable, in the working directory and below it.
 
+A library caller can also set them for one command, in the `filesystem` object of the config passed to `wrapWithSandbox`. A value there replaces the session's for that command, so `false` keeps a protection on that the session lifts. Where the per-call `filesystem` leaves an option out, the session's value applies.
+
 Git writes `.gitmodules` when it checks out a repository that has submodules, and `git submodule add` writes it too. Without the option on macOS, a sandboxed `git clone` of such a repository fails at checkout. So does `git submodule update --recursive` for a submodule that has submodules of its own.
 
 Set `allowGitmodules` only where nothing outside the sandbox runs git on what the command wrote. A `.gitmodules` names the URLs that `git submodule update` fetches from.

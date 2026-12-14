@@ -2556,16 +2556,36 @@ function getMandatoryDenySearchDepth(): number {
   return config?.mandatoryDenySearchDepth ?? 3
 }
 
-function getAllowGitConfig(): boolean {
-  return config?.filesystem?.allowGitConfig ?? false
+// A per-call value replaces the session's, `false` included: a command can be
+// given a protection back that the session lifts.
+function getAllowGitConfig(
+  customConfig?: Partial<SandboxRuntimeConfig>,
+): boolean {
+  return (
+    customConfig?.filesystem?.allowGitConfig ??
+    config?.filesystem?.allowGitConfig ??
+    false
+  )
 }
 
-function getAllowGitmodules(): boolean {
-  return config?.filesystem?.allowGitmodules ?? false
+function getAllowGitmodules(
+  customConfig?: Partial<SandboxRuntimeConfig>,
+): boolean {
+  return (
+    customConfig?.filesystem?.allowGitmodules ??
+    config?.filesystem?.allowGitmodules ??
+    false
+  )
 }
 
-function getAllowIdeDirectories(): boolean {
-  return config?.filesystem?.allowIdeDirectories ?? false
+function getAllowIdeDirectories(
+  customConfig?: Partial<SandboxRuntimeConfig>,
+): boolean {
+  return (
+    customConfig?.filesystem?.allowIdeDirectories ??
+    config?.filesystem?.allowIdeDirectories ??
+    false
+  )
 }
 
 /**
@@ -3019,9 +3039,9 @@ async function wrapWithSandboxOnce(
         allowMachLookup: getAllowMachLookup(),
         ignoreViolations: getIgnoreViolations(),
         allowPty,
-        allowGitConfig: getAllowGitConfig(),
-        allowGitmodules: getAllowGitmodules(),
-        allowIdeDirectories: getAllowIdeDirectories(),
+        allowGitConfig: getAllowGitConfig(customConfig),
+        allowGitmodules: getAllowGitmodules(customConfig),
+        allowIdeDirectories: getAllowIdeDirectories(customConfig),
         gitSafeDirectories,
         enableWeakerNetworkIsolation: getEnableWeakerNetworkIsolation(),
         allowAppleEvents: getAllowAppleEvents(),
@@ -3061,9 +3081,9 @@ async function wrapWithSandboxOnce(
         binShell,
         ripgrepConfig: getRipgrepConfig(),
         mandatoryDenySearchDepth: getMandatoryDenySearchDepth(),
-        allowGitConfig: getAllowGitConfig(),
-        allowGitmodules: getAllowGitmodules(),
-        allowIdeDirectories: getAllowIdeDirectories(),
+        allowGitConfig: getAllowGitConfig(customConfig),
+        allowGitmodules: getAllowGitmodules(customConfig),
+        allowIdeDirectories: getAllowIdeDirectories(customConfig),
         gitSafeDirectories,
         seccompConfig: getSeccompConfig(),
         bwrapPath: config?.bwrapPath,
