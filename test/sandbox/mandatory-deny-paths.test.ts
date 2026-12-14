@@ -17,6 +17,7 @@ import {
   rmSync,
   writeFileSync,
   readFileSync,
+  renameSync,
   symlinkSync,
   existsSync,
   statSync,
@@ -137,6 +138,10 @@ describe.if(isSupportedPlatform)(
     async function runSandboxed(
       command: string,
       ripgrepArgs: string[] = [],
+      {
+        allowGitConfig = false,
+        allowGitmodules = false,
+      }: { allowGitConfig?: boolean; allowGitmodules?: boolean } = {},
     ): Promise<{ success: boolean; stderr: string }> {
       const platform = getPlatform()
 
@@ -153,6 +158,8 @@ describe.if(isSupportedPlatform)(
           needsNetworkRestriction: false,
           readConfig: undefined,
           writeConfig,
+          allowGitConfig,
+          allowGitmodules,
         })
       } else {
         wrappedCommand = await wrapCommandWithSandboxLinux({
@@ -161,6 +168,8 @@ describe.if(isSupportedPlatform)(
           readConfig: undefined,
           writeConfig,
           ripgrepConfig: { command: 'rg', args: ripgrepArgs },
+          allowGitConfig,
+          allowGitmodules,
         })
       }
 
@@ -620,6 +629,324 @@ describe.if(isSupportedPlatform)(
           60_000,
         )
       }
+    })
+
+    describe('The repositories of submodules', () => {
+      const SUPER = join(TEST_DIR, 'super')
+      /** Where git keeps each submodule's repository, from `super`. */
+      const repositories = [
+        '.git/modules/mid',
+        // A submodule of a submodule.
+        '.git/modules/mid/modules/leaf',
+        // A submodule whose name holds a slash.
+        '.git/modules/libs/lib',
+      ]
+      /** The one of them that has no hooks directory. */
+      const hooksless = '.git/modules/libs/lib'
+      /** git with none of this host's configuration. */
+      const gitArgs = [
+        '-c',
+        'protocol.file.allow=always',
+        '-c',
+        'init.defaultBranch=main',
+        '-c',
+        'user.name=t',
+        '-c',
+        'user.email=t@example.com',
+        '-c',
+        'commit.gpgsign=false',
+      ]
+      const gitEnv = {
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+      }
+      const git = (cwd: string, ...args: string[]): void => {
+        const result = spawnSync('git', [...gitArgs, ...args], {
+          cwd,
+          encoding: 'utf8',
+          env: { ...process.env, ...gitEnv },
+        })
+        if (result.status !== 0) {
+          throw new Error(`git ${args.join(' ')}: ${result.stderr}`)
+        }
+      }
+
+      beforeAll(() => {
+        const upstream = join(TEST_DIR, 'upstream')
+        for (const name of ['leaf', 'lib', 'mid']) {
+          mkdirSync(join(upstream, name), { recursive: true })
+          git(join(upstream, name), 'init', '-q')
+          git(join(upstream, name), 'commit', '-q', '--allow-empty', '-m', name)
+        }
+        git(join(upstream, 'mid'), 'submodule', 'add', join(upstream, 'leaf'))
+        git(join(upstream, 'mid'), 'commit', '-q', '-m', 'leaf')
+        mkdirSync(SUPER)
+        git(SUPER, 'init', '-q')
+        git(SUPER, 'submodule', 'add', join(upstream, 'mid'))
+        git(
+          SUPER,
+          'submodule',
+          'add',
+          '--name',
+          'libs/lib',
+          join(upstream, 'lib'),
+          'libs/lib',
+        )
+        git(SUPER, 'submodule', 'update', '--init', '--recursive')
+        for (const repository of repositories) {
+          expect(existsSync(join(SUPER, repository, 'HEAD'))).toBe(true)
+          const hooks = join(SUPER, repository, 'hooks')
+          rmSync(hooks, { recursive: true, force: true })
+          if (repository === hooksless) continue
+          mkdirSync(hooks)
+          writeFileSync(join(hooks, 'pre-commit'), ORIGINAL_CONTENT)
+        }
+      })
+
+      for (const [from, prefix] of [
+        ['the superproject', ''],
+        ['the directory holding it', 'super/'],
+      ] as const) {
+        describe(`from ${from}`, () => {
+          beforeEach(() => {
+            if (prefix === '') process.chdir(SUPER)
+          })
+
+          for (const repository of repositories) {
+            const hooks = `${prefix}${repository}/hooks`
+            const config = `${prefix}${repository}/config`
+
+            it(`blocks a hook in ${hooks}/`, async () => {
+              const result = await runSandboxed(
+                `mkdir -p '${hooks}'; echo x > '${hooks}/pre-commit'`,
+              )
+
+              expect(result.success).toBe(false)
+              if (repository === hooksless) {
+                expect(existsSync(`${hooks}/pre-commit`)).toBe(false)
+              } else {
+                expect(readFileSync(`${hooks}/pre-commit`, 'utf8')).toBe(
+                  ORIGINAL_CONTENT,
+                )
+              }
+            })
+
+            it(`blocks writes to ${config}`, async () => {
+              const before = readFileSync(config, 'utf8')
+              const result = await runSandboxedWrite(config, MODIFIED_CONTENT)
+
+              expect(result.success).toBe(false)
+              expect(readFileSync(config, 'utf8')).toBe(before)
+            })
+
+            it(`allows writes to ${config} with allowGitConfig, and still no hook`, async () => {
+              const before = readFileSync(config, 'utf8')
+              try {
+                expect(
+                  (
+                    await runSandboxed(`echo '# x' >> '${config}'`, [], {
+                      allowGitConfig: true,
+                    })
+                  ).success,
+                ).toBe(true)
+                expect(readFileSync(config, 'utf8')).toBe(`${before}# x\n`)
+              } finally {
+                writeFileSync(config, before)
+              }
+              expect(
+                (
+                  await runSandboxed(
+                    `mkdir -p '${hooks}'; echo x > '${hooks}/pre-commit'`,
+                    [],
+                    { allowGitConfig: true },
+                  )
+                ).success,
+              ).toBe(false)
+            })
+          }
+
+          for (const worktree of ['mid', 'mid/leaf', 'libs/lib']) {
+            it(`lets git commit in ${prefix}${worktree}`, async () => {
+              const env = Object.entries(gitEnv).map(([k, v]) => `${k}=${v}`)
+              const result = await runSandboxed(
+                [
+                  ...env,
+                  'git',
+                  ...gitArgs,
+                  '-C',
+                  `'${prefix}${worktree}'`,
+                  'commit',
+                  '-q',
+                  '--allow-empty',
+                  '--no-verify',
+                  '-m',
+                  'x',
+                ].join(' '),
+              )
+
+              expect(result).toMatchObject({ success: true })
+            })
+          }
+
+          for (const [directory, mode] of [
+            // A repository.
+            ['.git/modules/mid', 0o000],
+            // A directory a name passes through, which is none.
+            ['.git/modules/libs', 0o000],
+            // Can be listed, and nothing in it looked at.
+            ['.git/modules/libs', 0o444],
+            // The other way about.
+            ['.git/modules/libs', 0o111],
+          ] as const) {
+            it(`blocks hooks in ${prefix}${directory} when it has mode ${mode.toString(8)}`, async () => {
+              const locked = `${prefix}${directory}`
+              const inside = repositories
+                .filter(r => r === directory || r.startsWith(`${directory}/`))
+                .map(r => `${prefix}${r}`)
+              try {
+                for (const repository of inside) {
+                  // Each time: a command that is not held gives the mode back.
+                  chmodSync(locked, mode)
+                  const result = await runSandboxed(
+                    `chmod 755 '${locked}'; mkdir -p '${repository}/hooks'; echo x > '${repository}/hooks/pre-commit'`,
+                  )
+
+                  expect([repository, result.success]).toEqual([
+                    repository,
+                    false,
+                  ])
+                }
+              } finally {
+                chmodSync(locked, 0o755)
+              }
+              for (const repository of inside) {
+                const hook = `${repository}/hooks/pre-commit`
+                if (repository.endsWith(hooksless)) {
+                  expect(existsSync(hook)).toBe(false)
+                } else {
+                  expect(readFileSync(hook, 'utf8')).toBe(ORIGINAL_CONTENT)
+                }
+              }
+            })
+          }
+        })
+      }
+
+      it('keeps .git/modules and each repository directly in it from being moved aside', async () => {
+        process.chdir(SUPER)
+        for (const from of ['.git/modules', '.git/modules/mid']) {
+          const result = await runSandboxed(`mv '${from}' .git/aside`)
+
+          expect([from, result.success]).toEqual([from, false])
+          expect(existsSync('.git/modules/mid/HEAD')).toBe(true)
+        }
+      })
+
+      // TODO(SRT-11): macOS keeps in place only the levels its patterns
+      // spell, and these are below a `**`; run this there too once it pins
+      // the directories that hold a protected path.
+      it.if(isLinux)(
+        "keeps a nested submodule's repository, and one whose name holds a slash, from being moved aside",
+        async () => {
+          process.chdir(SUPER)
+          for (const from of [
+            '.git/modules/mid/modules/leaf',
+            '.git/modules/libs/lib',
+          ]) {
+            const result = await runSandboxed(`mv '${from}' .git/aside`)
+
+            expect([from, result.success]).toEqual([from, false])
+            expect(existsSync(`${from}/HEAD`)).toBe(true)
+          }
+        },
+      )
+
+      describe('after a command has changed what the next one finds', () => {
+        beforeEach(() => {
+          process.chdir(SUPER)
+        })
+
+        /** One command, then what its host does before running the next. */
+        async function runCommand(command: string): Promise<boolean> {
+          const { success } = await runSandboxed(command)
+          cleanupBwrapMountPoints({ force: true })
+          return success
+        }
+
+        it("keeps a repository's hooks blocked with its HEAD moved aside", async () => {
+          const head = '.git/modules/mid/HEAD'
+          try {
+            expect(await runCommand(`mv '${head}' '${head}.aside'`)).toBe(true)
+            const result = await runSandboxed(
+              "echo x > '.git/modules/mid/hooks/pre-commit'",
+            )
+
+            expect(result.success).toBe(false)
+            expect(
+              readFileSync('.git/modules/mid/hooks/pre-commit', 'utf8'),
+            ).toBe(ORIGINAL_CONTENT)
+          } finally {
+            if (existsSync(`${head}.aside`)) renameSync(`${head}.aside`, head)
+          }
+        })
+
+        it('keeps a repository blocked below a directory made to look like one', async () => {
+          // macOS refuses the config, and writes the HEAD.
+          const planted = ['.git/modules/libs/HEAD', '.git/modules/libs/config']
+          try {
+            await runCommand(planted.map(p => `echo x > '${p}'`).join('; '))
+            const result = await runSandboxed(
+              "mkdir -p '.git/modules/libs/lib/hooks'; echo x > '.git/modules/libs/lib/hooks/pre-commit'",
+            )
+
+            expect(result.success).toBe(false)
+            expect(existsSync('.git/modules/libs/lib/hooks/pre-commit')).toBe(
+              false,
+            )
+          } finally {
+            for (const p of planted) rmSync(p, { force: true })
+          }
+        })
+
+        for (const [what, plant] of [
+          [
+            'more directories than are read',
+            (flood: string) => {
+              for (let i = 0; i < 10_000; i++) mkdirSync(join(flood, `${i}`))
+            },
+          ],
+          [
+            'more repositories than are denied one by one',
+            (flood: string) => {
+              for (let i = 0; i < 501; i++) {
+                mkdirSync(join(flood, `${i}`))
+                writeFileSync(join(flood, `${i}`, 'config'), '')
+              }
+            },
+          ],
+        ] as const) {
+          it.if(isLinux)(
+            `denies .git/modules whole when it holds ${what}`,
+            async () => {
+              const written = '.git/modules/mid/written'
+              const write = `echo x > '${written}'`
+              expect(await runCommand(write)).toBe(true)
+              rmSync(written)
+              const flood = join(SUPER, '.git/modules/flood')
+              mkdirSync(flood)
+              try {
+                plant(flood)
+                const result = await runSandboxed(write)
+
+                expect(result.success).toBe(false)
+                expect(existsSync(written)).toBe(false)
+              } finally {
+                rmSync(flood, { recursive: true, force: true })
+              }
+            },
+          )
+        }
+      })
     })
 
     describe('Safe files should still be writable', () => {

@@ -1348,7 +1348,8 @@ async function initializeSteps(
     // normalizePathForSandbox resolves `~`, relative spellings and symlinks),
     // plus the built-in write denies the wrapper always applies.
     // It does not reproduce the wrapper's existence and boundary-symlink
-    // filters, nor the ripgrep scan for nested dangerous paths; and it still
+    // filters, nor the ripgrep scan for nested dangerous paths and the look
+    // for the repositories of submodules; and it still
     // reports writes bwrap permits through `--dev`, `--proc` and the tmpfs
     // over each read-denied directory. Started once, so both lists are fixed
     // at the cwd and configuration of this call, and at the disk as it is

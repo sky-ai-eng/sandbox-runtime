@@ -1833,8 +1833,10 @@ const EXPECTED_MACOS_FILE_RULES = String.raw`; File read
   (regex "^/(.*/)?\\.claude/agents/.*(/.*)?$")
   (subpath "/.git/hooks")
   (regex "^/(.*/)?\\.git/hooks/.*(/.*)?$")
+  (regex "^/(.*/)?\\.git/modules/[^/]*/(.*/)?hooks(/.*)?$")
   (subpath "/.git/config")
   (regex "^/(.*/)?\\.git/config(/.*)?$")
+  (regex "^/(.*/)?\\.git/modules/[^/]*/(.*/)?config(/.*)?$")
   (with message "<tag>"))
 (deny file-write-unlink file-write-create
   (subpath "/srt-literal-path-entries/proj/.git")
@@ -1874,8 +1876,10 @@ const EXPECTED_MACOS_FILE_RULES = String.raw`; File read
   (subpath "/.git/hooks")
   (literal "/.git")
   (regex "^/(.*/)?\\.git/hooks/.*(/.*)?$")
+  (regex "^/(.*/)?\\.git/modules/[^/]*/(.*/)?hooks(/.*)?$")
   (subpath "/.git/config")
   (regex "^/(.*/)?\\.git/config(/.*)?$")
+  (regex "^/(.*/)?\\.git/modules/[^/]*/(.*/)?config(/.*)?$")
   (require-all (regex "^/(.*/)?\\.vscode$") (vnode-type DIRECTORY))
   (require-all (regex "^/(.*/)?\\.idea$") (vnode-type DIRECTORY))
   (require-all (regex "^/(.*/)?\\.claude$") (vnode-type DIRECTORY))
@@ -1883,6 +1887,8 @@ const EXPECTED_MACOS_FILE_RULES = String.raw`; File read
   (require-all (regex "^/(.*/)?\\.claude/agents$") (vnode-type DIRECTORY))
   (require-all (regex "^/(.*/)?\\.git$") (vnode-type DIRECTORY))
   (require-all (regex "^/(.*/)?\\.git/hooks$") (vnode-type DIRECTORY))
+  (require-all (regex "^/(.*/)?\\.git/modules$") (vnode-type DIRECTORY))
+  (require-all (regex "^/(.*/)?\\.git/modules/[^/]*$") (vnode-type DIRECTORY))
   (with message "<tag>"))
 
 ; File read: keep read-denied paths inside write roots in place

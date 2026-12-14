@@ -133,10 +133,20 @@ export function macGetMandatoryDenyEntries(
   entries.push(literal('.git/hooks'))
   entries.push(beneathCwd('**/.git/hooks/**'))
 
+  // Git keeps a submodule's repository at <gitdir>/modules/<name>, where the
+  // name may hold slashes, and that repository's own submodules in its
+  // `modules` in turn. Which directory there is a repository is not known
+  // without looking, so every `hooks` and `config` below a `modules/<name>`
+  // is taken for one's: the patterns also cover a ref, or a submodule, of
+  // that name in there. The deny covers the directory itself too, so that an
+  // absent or emptied one cannot be made a link to somewhere writable.
+  entries.push(beneathCwd('**/.git/modules/*/**/hooks'))
+
   // Git config - conditionally blocked based on allowGitConfig setting
   if (!allowGitConfig) {
     entries.push(literal('.git/config'))
     entries.push(beneathCwd('**/.git/config'))
+    entries.push(beneathCwd('**/.git/modules/*/**/config'))
   }
 
   return entries

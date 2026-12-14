@@ -81,6 +81,11 @@ describe.if(!isWindows)(
         'sub/.claude/agents',
         'sub/.vscode',
         'sub/.idea',
+        '.git/modules',
+        '.git/modules/m',
+        '.git/modules/libs',
+        'r/.git/modules',
+        'r/.git/modules/m',
       ]) {
         expect({ holder, pinned: pinned(holder) }).toEqual({
           holder,
@@ -95,6 +100,10 @@ describe.if(!isWindows)(
         'r/.git-old',
         'r/x.git',
         'sub/.claude/debug',
+        '.git/modules/m/objects',
+        '.git/modules/m/modules',
+        '.git/modules/m/modules/leaf',
+        '.git/modules/libs/lib',
       ]) {
         expect({ free, pinned: pinned(free) }).toEqual({ free, pinned: false })
       }
