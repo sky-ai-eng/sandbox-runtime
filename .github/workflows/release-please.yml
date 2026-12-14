@@ -8,6 +8,14 @@ name: release-please
 # SANDBOX_RELEASES_TOKEN is a personal access token. A release published with the
 # job's own GITHUB_TOKEN starts no workflow, so nothing would be published
 # to npm.
+#
+# The token needs read and write access to this repository's contents and
+# pull requests: release-please pushes the release branch, opens and labels
+# the pull request, and creates the tag and the release. A fine-grained
+# token the organization has not approved reads this repository, because it
+# is public, and writes nothing. The job then passes until a feat or fix
+# commit reaches main, and fails there with "Resource not accessible by
+# personal access token".
 
 on:
   push:
