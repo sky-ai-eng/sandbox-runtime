@@ -2,9 +2,9 @@
 
 `srt` runs a command with filesystem and network restrictions that the operating system enforces, without a container. It is a command-line tool and a TypeScript library, and it can sandbox agents, local MCP servers, shell commands, and other processes.
 
-This project continues the Sandbox Runtime that Anthropic released as open source, from its 0.0.83 release.
+> This repo takes over [Anthropic's beta](https://github.com/anthropics/sandbox-runtime) as of 0.0.83.
 
-APIs and configuration formats may still change.
+Until the 1.0.0 release, assume the API surface may change without warning.
 
 ## Install
 
