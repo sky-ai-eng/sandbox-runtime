@@ -32,7 +32,7 @@ $ srt 'echo "bad" > .git/hooks/pre-commit'
 - `filesystem.allowGitmodules: true` makes `.gitmodules` writable.
 - `filesystem.allowIdeDirectories: true` makes `.vscode/` and `.idea/` writable, in the working directory and below it.
 
-A library caller can also set them for one command, in the `filesystem` object of the config passed to `wrapWithSandbox`. A value there replaces the session's for that command, so `false` keeps a protection on that the session lifts. Where the per-call `filesystem` leaves an option out, the session's value applies.
+A library caller can also set them for one command, in the `filesystem` object of the per-call config that `wrapWithSandbox` and `wrapWithSandboxArgv` take. A value there replaces the session's for that command, so `false` keeps a protection on that the session lifts. Where the per-call `filesystem` leaves an option out, the session's value applies. Only `true` lifts a protection. That `filesystem` object also replaces the session's `allowWrite`, `denyWrite`, `denyRead`, and `allowRead` for the command, so copy the session's lists into it rather than passing empty ones.
 
 Git writes `.gitmodules` when it checks out a repository that has submodules, and `git submodule add` writes it too. Without the option on macOS, a sandboxed `git clone` of such a repository fails at checkout. So does `git submodule update --recursive` for a submodule that has submodules of its own.
 
@@ -47,7 +47,7 @@ Set `allowIdeDirectories` only where nobody opens the sandbox's working director
 
 ## Linux
 
-A protected path that does not exist yet is blocked as well. bubblewrap covers it with a read-only `/dev/null`, or mounts an empty read-only directory at the first missing intermediate component. `cleanupAfterCommand()` removes those host mount points. See [Write denies on paths that do not exist yet](../platforms/linux.md#write-denies-on-paths-that-do-not-exist-yet). macOS uses glob patterns, which cover existing and new files alike.
+A protected path that does not exist yet is blocked as well. bubblewrap covers it with a read-only `/dev/null`, or mounts an empty read-only directory at the first missing intermediate component. `cleanupAfterCommand()` removes those host mount points. While a command runs, its mount points are on the host, so a command running beside it in the same directory finds an empty file or directory there. A command that lifts the protection for itself, such as one with a per-call `allowIdeDirectories: true`, cannot create `.vscode/` while another command that keeps it runs. `mkdir` fails with `File exists`, and git reports `untracked working tree files would be overwritten`. See [Write denies on paths that do not exist yet](../platforms/linux.md#write-denies-on-paths-that-do-not-exist-yet). macOS uses glob patterns, which cover existing and new files alike.
 
 ### Pinned directories
 

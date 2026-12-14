@@ -2556,36 +2556,44 @@ function getMandatoryDenySearchDepth(): number {
   return config?.mandatoryDenySearchDepth ?? 3
 }
 
-// A per-call value replaces the session's, `false` included: a command can be
-// given a protection back that the session lifts.
+type ProtectionLift =
+  | 'allowGitConfig'
+  | 'allowGitmodules'
+  | 'allowIdeDirectories'
+
+/**
+ * Whether `option` lifts its write protection for one wrap. A per-call value
+ * replaces the session's, `false` included, so a command can be given back a
+ * protection the session lifts. Neither config is validated here, and only
+ * `true` lifts: a `'false'` or `null` from a caller that built its config
+ * from JSON keeps the protection.
+ */
+function liftsProtection(
+  option: ProtectionLift,
+  customConfig?: Partial<SandboxRuntimeConfig>,
+): boolean {
+  const perCall: unknown = customConfig?.filesystem?.[option]
+  const value: unknown =
+    perCall !== undefined ? perCall : config?.filesystem?.[option]
+  return value === true
+}
+
 function getAllowGitConfig(
   customConfig?: Partial<SandboxRuntimeConfig>,
 ): boolean {
-  return (
-    customConfig?.filesystem?.allowGitConfig ??
-    config?.filesystem?.allowGitConfig ??
-    false
-  )
+  return liftsProtection('allowGitConfig', customConfig)
 }
 
 function getAllowGitmodules(
   customConfig?: Partial<SandboxRuntimeConfig>,
 ): boolean {
-  return (
-    customConfig?.filesystem?.allowGitmodules ??
-    config?.filesystem?.allowGitmodules ??
-    false
-  )
+  return liftsProtection('allowGitmodules', customConfig)
 }
 
 function getAllowIdeDirectories(
   customConfig?: Partial<SandboxRuntimeConfig>,
 ): boolean {
-  return (
-    customConfig?.filesystem?.allowIdeDirectories ??
-    config?.filesystem?.allowIdeDirectories ??
-    false
-  )
+  return liftsProtection('allowIdeDirectories', customConfig)
 }
 
 /**
