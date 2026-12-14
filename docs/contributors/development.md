@@ -34,6 +34,7 @@ npm run format
 | `vendor/srt-win-src/`          | Rust source of the Windows helper, `srt-win.exe`                                                                                 |
 | `vendor/java-proxy-agent-src/` | Java source of the JVM proxy agent                                                                                               |
 | `test/`                        | the test suite                                                                                                                   |
+| `scripts/`                     | `pr-lines.ts`, which fills the pull request template's line table                                                                |
 
 ## Native helpers
 
