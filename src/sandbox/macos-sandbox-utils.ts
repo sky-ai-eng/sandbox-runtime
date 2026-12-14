@@ -651,7 +651,7 @@ function generateReadDenyUnlinkRules(
     }
   }
 
-  // TODO(SRT-12): the directory levels a glob runs through below its static
+  // TODO(#25): the directory levels a glob runs through below its static
   // prefix are not re-denied, so renaming one inside a write root moves the
   // denied path out of the pattern (`**/.aws/credentials`: `mv x/.aws x/a`).
   return renderRule('deny', ['file-write-unlink'], filters, logTag)

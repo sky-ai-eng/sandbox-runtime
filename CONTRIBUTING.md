@@ -4,6 +4,14 @@ The package is `@sky-ai-eng/sandbox-runtime`.
 [docs/contributors/development.md](docs/contributors/development.md) covers
 building and testing.
 
+## Issues
+
+Work is tracked in this repository's
+[GitHub issues](https://github.com/sky-ai-eng/sandbox-runtime/issues). A pull
+request that resolves one ends with `Resolves #<number>`, which closes the
+issue when the pull request merges. Do not link the repository this one was
+forked from in an issue, a commit, or a pull request.
+
 ## Commits
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/):
