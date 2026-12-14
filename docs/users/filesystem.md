@@ -57,7 +57,7 @@ Examples:
 - `"denyRead": ["/Users"], "allowRead": ["."]` denies reads of all of `/Users` except the current directory.
 - `"denyWrite": [".env"]` denies writes to `.env`, even if the current directory is allowed.
 
-A `denyWrite` pattern also keeps in place each directory it runs through, as the [always-protected directories](protected-files.md#directories-kept-in-place) are kept. With `denyWrite: ["packages/*/dist"]`, a directory directly in `packages/` cannot be renamed, removed, or created, so a command cannot move a `dist` out of the pattern, write to it, and move it back. Files in `packages/` are not affected. The directories a `**` spans are left movable: with `denyWrite: ["src/**/secrets"]`, a directory in `src/` can be renamed, or moved to an allowed write path outside `src/`, where the `secrets` in it is not denied.
+On macOS, a `denyWrite` pattern also keeps in place each directory it runs through. With `denyWrite: ["packages/*/dist"]`, a directory directly in `packages/` cannot be renamed, removed, or created, so a command cannot move a `dist` out of the pattern, write to it, and move it back. Files in `packages/` are not affected. The directories a `**` spans are left movable: with `denyWrite: ["src/**/secrets"]`, a directory in `src/` can be renamed, or moved to an allowed write path outside `src/`, where the `secrets` in it is not denied.
 
 ### Linux
 

@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { wrapCommandWithSandboxMacOS } from '../../src/sandbox/macos-sandbox-utils.js'
 import type { FsWriteRestrictionConfig } from '../../src/sandbox/sandbox-schemas.js'
 import { isMacOS, isWindows } from '../helpers/platform.js'
@@ -22,6 +22,11 @@ import { isMacOS, isWindows } from '../helpers/platform.js'
  * directory it filled into one's place. The first block reads the generated
  * profile and runs on every POSIX host; the second runs the profiles under
  * sandbox-exec.
+ *
+ * These are the pins a pattern's own spelling gives, for the patterns a
+ * caller configures. The built-in denies are patterns only where the working
+ * directory holds too much to scan, which
+ * macos-found-protected-paths.test.ts covers.
  */
 
 function writeProfile(writeConfig: FsWriteRestrictionConfig): string {
@@ -65,48 +70,13 @@ describe.if(!isWindows)(
       (relative: string): boolean =>
         pins.some(pin => pin.test(join(cwd, relative)))
 
-    it('pins the directories holding each protected path below the working directory', () => {
-      const pinned = pinnedIn(
+    it('pins no directory by pattern for the built-in denies', () => {
+      // Below the working directory those protect what exists there, by
+      // name (macos-found-protected-paths.test.ts), so a directory that
+      // would hold a protected path can be made.
+      expect(
         directoryPins(writeProfile({ allowOnly: [cwd], denyWithinAllow: [] })),
-      )
-
-      for (const holder of [
-        '.git',
-        'r/.git',
-        'r/.git/hooks',
-        'a/b/.git',
-        'a/b/.git/hooks',
-        'sub/.claude',
-        'sub/.claude/commands',
-        'sub/.claude/agents',
-        'sub/.vscode',
-        'sub/.idea',
-        '.git/modules',
-        '.git/modules/m',
-        '.git/modules/libs',
-        'r/.git/modules',
-        'r/.git/modules/m',
-      ]) {
-        expect({ holder, pinned: pinned(holder) }).toEqual({
-          holder,
-          pinned: true,
-        })
-      }
-      // What a `**` spans, and what holds no protected path, stays movable.
-      for (const free of [
-        'r',
-        'a/b',
-        'r/.git/objects',
-        'r/.git-old',
-        'r/x.git',
-        'sub/.claude/debug',
-        '.git/modules/m/objects',
-        '.git/modules/m/modules',
-        '.git/modules/m/modules/leaf',
-        '.git/modules/libs/lib',
-      ]) {
-        expect({ free, pinned: pinned(free) }).toEqual({ free, pinned: false })
-      }
+      ).toEqual([])
     })
 
     it('pins the directories a denyWrite pattern runs through', () => {
@@ -250,33 +220,19 @@ describe.if(isMacOS)(
       )
     })
 
-    it('keeps a .git from being moved into the place of one in a directory that has none', () => {
+    it('refuses making a directory the pattern runs through, and makes any other', () => {
       mkdirSync(join(ALLOWED, 'plain'))
-      mkdirSync(join(ALLOWED, 'gitdir', 'hooks'), { recursive: true })
-      writeFileSync(join(ALLOWED, 'gitdir', 'hooks', 'pre-commit'), 'x')
+      const refused = join(DATA, 'new')
 
-      const status = run(`mv gitdir plain/.git`)
-
-      expect(status).not.toBe(0)
-      expect(existsSync(join(ALLOWED, 'plain', '.git'))).toBe(false)
-    })
-
-    it('refuses making a directory the patterns run through, and makes any other', () => {
-      mkdirSync(join(ALLOWED, 'plain'))
-
-      for (const dir of [
-        'plain/.git',
-        'plain/.claude',
-        'plain/.vscode',
-        join(DATA, 'new'),
-      ]) {
-        expect({ dir, status: run(`mkdir '${dir}'`) }).not.toEqual({
-          dir,
-          status: 0,
-        })
-        expect(existsSync(resolve(ALLOWED, dir))).toBe(false)
-      }
-      expect(run(`mkdir plain/other '${DATA}/app/other'`)).toBe(0)
+      expect(run(`mkdir '${refused}'`)).not.toBe(0)
+      expect(existsSync(refused)).toBe(false)
+      // No built-in deny is a pattern here, so the directories those protect
+      // once they exist can be made too.
+      expect(
+        run(
+          `mkdir plain/other '${DATA}/app/other' plain/.git plain/.claude plain/.vscode`,
+        ),
+      ).toBe(0)
     })
 
     it('still makes a .git that is a file', () => {

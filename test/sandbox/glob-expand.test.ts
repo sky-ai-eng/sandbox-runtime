@@ -59,6 +59,10 @@ import type {
   SeclogonDisabledError,
 } from '../../src/sandbox/windows-sandbox-utils.js'
 import { withCapturedWarnings } from '../helpers/captured-warnings.js'
+import {
+  beforeEachScanListing,
+  holdScanListings,
+} from '../helpers/mandatory-scan.js'
 import { isLinux, isWindows } from '../helpers/platform.js'
 import { spawnSync } from 'node:child_process'
 
@@ -2927,12 +2931,12 @@ describe.if(isLinux)('getFsReadConfig with glob patterns on Linux', () => {
     const root = realPath(mkdtempSync(join(tmpdir(), 'glob-walk-scan-cd-')))
     mkdirSync(join(root, 'from'))
     mkdirSync(join(root, 'to'))
-    // Stands in for ripgrep: says that it ran, finds nothing, and takes long
-    // enough for the host to move meanwhile.
-    const scans = join(root, 'scans')
-    const slowScan = join(root, 'slow-scan')
-    writeFileSync(slowScan, `#!/bin/sh\necho ran >> ${scans}\nsleep 0.4\n`, {
-      mode: 0o755,
+    // Each scan is counted, and takes long enough for the host to move
+    // meanwhile.
+    let scans = 0
+    const scanning = beforeEachScanListing(async () => {
+      scans++
+      await Bun.sleep(400)
     })
     const cwd = process.cwd()
     process.chdir(join(root, 'from'))
@@ -2941,17 +2945,17 @@ describe.if(isLinux)('getFsReadConfig with glob patterns on Linux', () => {
     await SandboxManager.initialize({
       network: { allowedDomains: [], deniedDomains: [] },
       filesystem: { denyRead: [], allowWrite: ['.'], denyWrite: [] },
-      ripgrep: { command: slowScan },
     })
     const moving = setTimeout(() => process.chdir(join(root, 'to')), 150)
     try {
       const disturbed = await SandboxManager.wrapWithSandbox('true')
 
-      expect(fs.readFileSync(scans, 'utf8')).toBe('ran\nran\n')
+      expect(scans).toBe(2)
       expect(disturbed).toBe(await SandboxManager.wrapWithSandbox('true'))
       expect(disturbed).toContain(join(root, 'to'))
       expect(disturbed).not.toContain(join(root, 'from'))
     } finally {
+      scanning.restore()
       clearTimeout(moving)
       process.chdir(cwd)
       await SandboxManager.reset()
@@ -3076,19 +3080,18 @@ describe.if(isLinux)('getFsReadConfig with glob patterns on Linux', () => {
       '../../src/sandbox/sandbox-manager.js'
     )
     const root = realPath(mkdtempSync(join(tmpdir(), 'glob-walk-scan-')))
-    // Stands in for ripgrep, and outlasts the abort.
-    const slowScan = join(root, 'slow-scan')
-    writeFileSync(slowScan, '#!/bin/sh\nsleep 5\n', { mode: 0o755 })
+    // The scan outlasts the abort.
+    const scanning = holdScanListings()
 
     await SandboxManager.reset()
     await SandboxManager.initialize({
       network: { allowedDomains: [], deniedDomains: [] },
       filesystem: { denyRead: [], allowWrite: [root], denyWrite: [] },
-      ripgrep: { command: slowScan },
     })
     const controller = new AbortController()
     const reason = new Error('stopped')
     setTimeout(() => controller.abort(reason), 200)
+    const asked = performance.now()
     try {
       expect(
         await SandboxManager.wrapWithSandbox(
@@ -3098,7 +3101,11 @@ describe.if(isLinux)('getFsReadConfig with glob patterns on Linux', () => {
           controller.signal,
         ).catch((e: unknown) => e),
       ).toBe(reason)
+      // Given up at the abort, not when the listing came back.
+      expect(performance.now() - asked).toBeLessThan(2000)
     } finally {
+      await scanning.release()
+      scanning.restore()
       await SandboxManager.reset()
       rmSync(root, { recursive: true, force: true })
     }
@@ -3323,20 +3330,17 @@ describe.if(isLinux)('wrapWithSandbox while another wrap walks', () => {
   })
 
   it('has walked, and let go of what it listed, before the mandatory denies are looked for', async () => {
-    // Stands in for ripgrep: says that it runs, and goes on until told.
-    const scans = join(root, 'scans')
-    const enough = join(root, 'enough')
-    const slowScan = join(root, 'slow-scan')
-    writeFileSync(
-      slowScan,
-      `#!/bin/sh\necho ran >> ${scans}\nfor i in $(seq 300); do [ -e ${enough} ] && exit; sleep 0.01; done\n`,
-      { mode: 0o755 },
-    )
-    writeFileSync(scans, '')
-    SandboxManager.updateConfig({
-      ...configured([], []),
-      ripgrep: { command: slowScan },
+    // Each scan is counted, and goes on until told.
+    let scans = 0
+    let enough = (): void => {}
+    const told = new Promise<void>(resolve => {
+      enough = resolve
     })
+    const scanning = beforeEachScanListing(async () => {
+      scans++
+      await told
+    })
+    SandboxManager.updateConfig(configured([], []))
     const listings: WeakRef<object>[] = []
     inListing = (_, entries) => listings.push(new WeakRef(entries))
 
@@ -3345,7 +3349,7 @@ describe.if(isLinux)('wrapWithSandbox while another wrap walks', () => {
       ['a', 'b'].map(tree => wrapWalking(tree).then(() => wrapped++)),
     )
     try {
-      while (fs.readFileSync(scans, 'utf8') !== 'ran\nran\n') await Bun.sleep(5)
+      while (scans !== 2) await Bun.sleep(5)
       // The second has walked while the first was scanning.
       expect(wrapped).toBe(0)
       readdirSpy.mockClear() // It keeps what each call returned.
@@ -3356,8 +3360,9 @@ describe.if(isLinux)('wrapWithSandbox while another wrap walks', () => {
         6,
       )
     } finally {
-      writeFileSync(enough, '')
+      enough()
       await wrapping
+      scanning.restore()
     }
   })
 })

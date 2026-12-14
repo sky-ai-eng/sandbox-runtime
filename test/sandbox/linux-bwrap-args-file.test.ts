@@ -413,7 +413,9 @@ describe.if(isLinux)('bwrap --args for over-long profiles', () => {
       // A write root is no pin.
       2 * 9,
     )
-    expect((await shares({ mandatoryDenySearchDepth: 2 })).mandatory).toBe(
+    // At 1 only the working directory is read, and no repository below it
+    // is found.
+    expect((await shares({ mandatoryDenySearchDepth: 1 })).mandatory).toBe(
       none.mandatory,
     )
     process.chdir(first!)

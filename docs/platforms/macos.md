@@ -4,9 +4,7 @@ On macOS `srt` runs the command under `sandbox-exec`, with a [Seatbelt profile](
 
 ## Dependencies
 
-- `ripgrep` - Fast search tool for deny path detection
-  - Install via Homebrew: `brew install ripgrep`
-  - Or download from: https://github.com/BurntSushi/ripgrep/releases
+None. `sandbox-exec` is part of macOS.
 
 ## Network
 

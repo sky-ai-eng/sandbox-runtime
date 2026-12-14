@@ -8,7 +8,6 @@ On Linux `srt` runs the command under [bubblewrap](https://github.com/containers
 | ------------ | ------------------------------- | ---------------------------- | ------------------------ | ---------------------- |
 | `bubblewrap` | Container runtime               | `apt-get install bubblewrap` | `dnf install bubblewrap` | `pacman -S bubblewrap` |
 | `socat`      | Socket relay for proxy bridging | `apt-get install socat`      | `dnf install socat`      | `pacman -S socat`      |
-| `ripgrep`    | Deny path detection             | `apt-get install ripgrep`    | `dnf install ripgrep`    | `pacman -S ripgrep`    |
 
 The package includes static `apply-seccomp` binaries for x64 and arm64. On another architecture there is no Unix socket blocking; see [Unix socket blocking](#unix-socket-blocking).
 

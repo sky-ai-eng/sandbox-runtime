@@ -8,14 +8,12 @@ import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { endianness, tmpdir } from 'node:os'
 import path, { join } from 'node:path'
-import { ripGrep, RipgrepError, type RipgrepConfig } from '../utils/ripgrep.js'
 import { buildJavaToolOptions } from './java-proxy-agent.js'
 import { readNamesOf, writeNamesOf } from './path-entries.js'
 import {
   generateProxyEnvVars,
   buildPosixGitSafeDirEnv,
   normalizePathForSandbox,
-  normalizeCaseForComparison,
   isSymlinkOutsideBoundary,
   encodeSandboxedCommand,
   attributionKeyFor,
@@ -27,6 +25,8 @@ import {
   nameLocation,
   getDangerousDirectories,
   workingDirectory,
+  scanMandatoryDenyPaths,
+  DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
 } from './sandbox-utils.js'
 import type {
   FsReadRestrictionConfig,
@@ -81,8 +81,10 @@ export interface LinuxSandboxParams {
   allowNestedUserNamespaces?: boolean
   allowAllUnixSockets?: boolean
   binShell?: string
-  ripgrepConfig?: RipgrepConfig
-  /** Maximum directory depth to search for dangerous files (default: 3) */
+  /**
+   * How many levels of directories, the working directory among them, are
+   * read for the paths to protect (default: 3).
+   */
   mandatoryDenySearchDepth?: number
   /** Allow writes to .git/config files (default: false) */
   allowGitConfig?: boolean
@@ -108,12 +110,9 @@ export interface LinuxSandboxParams {
    *  (via SRT_OBSERVE_SOCK) to install a USER_NOTIF observation filter and
    *  stream observed write-intent paths over that socket as newline JSON. */
   observeSocketPath?: string
-  /** Abort signal to cancel the ripgrep scan */
+  /** Abort signal to cancel the scan for the paths to protect */
   abortSignal?: AbortSignal
 }
-
-/** Default max depth for searching dangerous files */
-const DEFAULT_MANDATORY_DENY_SEARCH_DEPTH = 3
 
 /**
  * Find if any component of the path is a symlink within the allowed write paths.
@@ -437,8 +436,8 @@ function dotGitKindAt(dotGitPath: string): DotGitKind {
  * dangerous files and directories resolved against it, plus `.git/hooks` and
  * (unless the caller allows git config) `.git/config`, or a `.git` that is a
  * file.
- * {@link linuxGetMandatoryDenyPaths} adds the nested matches its ripgrep scan
- * finds on top of these. Split out so a consumer that must not scan — the
+ * {@link linuxGetMandatoryDenyPaths} adds what its scan finds below the cwd
+ * on top of these. Split out so a consumer that must not scan — the
  * violation monitor, which needs the same denies to judge a write bwrap
  * refuses — reads the same definition rather than a copy of it.
  */
@@ -480,179 +479,18 @@ export function linuxGetCwdMandatoryDenyPaths(
 }
 
 /**
- * The directories below `cwd`, down to `maxDepth`, that ripgrep said it could
- * not read, that this process cannot read either, and whose mode is this
- * user's to change. What is in one is not known, so the caller denies it whole.
- * Exported for testing.
+ * How long the scan for the paths to protect may take. What it had not come
+ * to by then is not denied.
  */
-export function unreadableDirectories(
-  stderr: string,
-  cwd: string,
-  maxDepth: number,
-): string[] {
-  const found: string[] = []
-  const tried = new Set<string>()
-  for (const line of stderr.split('\n')) {
-    // How a message is worded depends on ripgrep's version and on how many
-    // threads it has, so what stands before each ": " is tried.
-    const said = line.startsWith('rg: ') ? line.slice(4) : line
-    for (
-      let cut = said.indexOf(': ');
-      cut !== -1;
-      cut = said.indexOf(': ', cut + 1)
-    ) {
-      for (
-        let dir = path.resolve(cwd, said.slice(0, cut));
-        dir.startsWith(cwd + path.sep) && !tried.has(dir);
-        dir = path.dirname(dir)
-      ) {
-        tried.add(dir)
-        try {
-          // THREAT: the text is only a hint. A name can hold a newline and a
-          // whole message of its own, and a bind of `link/x` would bring what
-          // the link leads to INTO the sandbox. So: a directory, with no link
-          // on the way to it, that cannot be read from here. And this user's:
-          // nobody else's mode can be given back from inside, and there can
-          // be thousands of those (`/home`), each of them a mount.
-          const stat = fs.lstatSync(dir)
-          if (
-            !stat.isDirectory() ||
-            stat.uid !== process.getuid?.() ||
-            realPathOf(dir) !== dir
-          ) {
-            break
-          }
-        } catch (error) {
-          // What cannot be looked at, because what holds it cannot be
-          // searched, is stood in for by the directory above it.
-          if ((error as NodeJS.ErrnoException).code === 'EACCES') continue
-          break
-        }
-        try {
-          fs.accessSync(dir, fs.constants.R_OK | fs.constants.X_OK)
-        } catch {
-          if (path.relative(cwd, dir).split(path.sep).length <= maxDepth) {
-            found.push(dir)
-          }
-        }
-        break
-      }
-    }
-  }
-  return found
-}
+const MANDATORY_DENY_SCAN_TIMEOUT_MS = 10_000
 
 /**
- * How much of one repository's `modules` {@link submoduleRepositories} reads,
- * and how many repositories it denies there. Past either, the whole of it is
- * denied in one mount: a sandboxed command can fill `modules` with
- * directories, which would otherwise slow every later wrap without bound, or
- * with directories that look like repositories, whose mounts would take the
- * profile past bwrap's argument limit.
- */
-const SUBMODULE_WALK_MAX_DIRECTORIES = 10_000
-const SUBMODULE_WALK_MAX_REPOSITORIES = 500
-
-/**
- * What git keeps in a repository that the walk does not go into below one:
- * `hooks` is denied whole, and the others are large or hold files named after
- * refs, where a branch named `config` would be taken for a repository.
- */
-const REPOSITORY_CONTENTS: ReadonlySet<string> = new Set([
-  'hooks',
-  'lfs',
-  'logs',
-  'objects',
-  'refs',
-  'rr-cache',
-])
-
-/**
- * The repositories git keeps for the submodules of the repository whose git
- * directory is `gitDir`, at any depth, and the directories of this user's own
- * among them that cannot be looked into, which the caller denies whole.
- *
- * A submodule's repository is `<gitDir>/modules/<name>`, where the name may
- * hold slashes, and its own submodules are in its `modules` in turn
- * (`modules/a/modules/b`). A directory there is taken for a repository when
- * it holds a file named `config`. Links are not followed, as the scan follows
- * none.
- *
- * THREAT: what a sandboxed command left there decides what the next wrap
- * finds. A repository is known by its config because that is the one file in
- * it the sandbox protects; its HEAD can be moved aside for a command and back
- * after. With `allowGitConfig` the config is not protected, but then it can
- * already point `core.hooksPath` anywhere. And the walk goes on below a
- * repository, since a directory on the way to one (`libs` of `libs/lib`) is
- * the command's to write a config into.
- */
-function submoduleRepositories(gitDir: string): {
-  repositories: string[]
-  unreadable: string[]
-} {
-  const modulesDir = path.join(gitDir, 'modules')
-  const whole = { repositories: [], unreadable: [modulesDir] }
-  const repositories: string[] = []
-  const unreadable: string[] = []
-  // THREAT: what cannot be listed could hold a repository, and its mode is
-  // this user's to give back from inside. What cannot be looked at, because
-  // what holds it cannot be searched, is stood in for by the directory above
-  // it, as in unreadableDirectories.
-  const standIn = (unlisted: string): string | undefined => {
-    for (const dir of [unlisted, path.dirname(unlisted)]) {
-      try {
-        const stat = fs.lstatSync(dir)
-        return stat.isDirectory() && stat.uid === process.getuid?.()
-          ? dir
-          : undefined
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EACCES') return undefined
-      }
-    }
-    return undefined
-  }
-  // A `modules` directory is never a repository itself; what is below it may be.
-  const pending = [{ dir: modulesDir, modules: true }]
-  let read = 0
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    if (++read > SUBMODULE_WALK_MAX_DIRECTORIES) return whole
-    const { dir, modules } = next
-    let entries: fs.Dirent[]
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EACCES') {
-        const denied = standIn(dir)
-        if (denied !== undefined) unreadable.push(denied)
-      }
-      continue
-    }
-    const repository =
-      !modules &&
-      entries.some(entry => !entry.isDirectory() && entry.name === 'config')
-    if (repository) {
-      repositories.push(dir)
-      if (repositories.length > SUBMODULE_WALK_MAX_REPOSITORIES) return whole
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue
-      if (repository && REPOSITORY_CONTENTS.has(entry.name)) continue
-      pending.push({
-        dir: path.join(dir, entry.name),
-        modules: repository && entry.name === 'modules',
-      })
-    }
-  }
-  return { repositories, unreadable }
-}
-
-/**
- * Get mandatory deny paths using ripgrep (Linux only).
- * Uses a SINGLE ripgrep call with multiple glob patterns for efficiency.
- * With --max-depth limiting, this is fast enough to run on each command without memoization.
+ * The mandatory deny paths: those of the cwd, and what
+ * {@link scanMandatoryDenyPaths} finds below it. The scan is bounded by
+ * `maxDepth` and by time, which keeps it fast enough to run on each command
+ * without memoization.
  */
 async function linuxGetMandatoryDenyPaths(
-  ripgrepConfig: RipgrepConfig = { command: 'rg' },
   maxDepth: number = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   allowGitConfig = false,
   allowGitmodules = false,
@@ -660,136 +498,36 @@ async function linuxGetMandatoryDenyPaths(
   abortSignal?: AbortSignal,
 ): Promise<string[]> {
   const cwd = process.cwd()
-  // Use provided signal or create a fallback controller
-  const fallbackController = new AbortController()
-  const signal = abortSignal ?? fallbackController.signal
-  const dangerousDirectories = getDangerousDirectories(allowIdeDirectories)
-
   const denyPaths = linuxGetCwdMandatoryDenyPaths(
     allowGitConfig,
     allowGitmodules,
     allowIdeDirectories,
   )
 
-  // Build iglob args for all patterns in one ripgrep call
-  const iglobArgs: string[] = []
-  for (const fileName of getDangerousFiles(allowGitmodules)) {
-    iglobArgs.push('--iglob', fileName)
-  }
-  for (const dirName of dangerousDirectories) {
-    iglobArgs.push('--iglob', `**/${dirName}/**`)
-  }
-  // Git hooks always blocked in nested repos. A repository is known by its
-  // HEAD, so that its hooks are denied before there are any.
-  iglobArgs.push('--iglob', '**/.git/hooks/**', '--iglob', '**/.git/HEAD')
-
-  // Git config conditionally blocked in nested repos
-  if (!allowGitConfig) {
-    iglobArgs.push('--iglob', '**/.git/config')
-  }
-
-  // Single ripgrep call to find all dangerous paths in subdirectories
-  // Limit depth for performance - deeply nested dangerous files are rare
-  // and the security benefit doesn't justify the traversal cost
-  //
-  // ripgrep lists files, and its depth is the file's. `sub/.vscode/x` and
-  // `sub/.git/config` lie at `maxDepth`; `sub/.git/hooks/pre-commit`, of the
-  // same directory, one level further down.
-  let matches: string[] = []
-  try {
-    matches = await ripGrep(
-      [
-        '--files',
-        '--hidden',
-        // INVARIANT: no file decides what is listed. An ignore file that names
-        // a directory hides all beneath it, and a configuration file can add
-        // any flag; both are files in or above the tree.
-        '--no-ignore',
-        '--no-config',
-        // Into a pipe ripgrep writes by the block, and killed it drops the
-        // block: it would have listed nothing.
-        '--line-buffered',
-        '--max-depth',
-        String(maxDepth + 1),
-        ...iglobArgs,
-        '-g',
-        '!**/node_modules/**',
-      ],
+  // Stopped, it throws: the caller must not be handed a command without the
+  // denies it would have found.
+  const scan = await scanMandatoryDenyPaths(
+    {
       cwd,
-      signal,
-      ripgrepConfig,
+      depth: maxDepth,
+      allowGitConfig,
+      allowGitmodules,
+      allowIdeDirectories,
+    },
+    { timeoutMs: MANDATORY_DENY_SCAN_TIMEOUT_MS, signal: abortSignal },
+  )
+  if (!scan.complete) {
+    // INVARIANT: what the scan found counts, however it ended. Each level is
+    // read before the one below it, so what is left out lies deepest.
+    logForDebugging(
+      `[Sandbox] The scan of ${cwd} for the paths to protect took more than ${MANDATORY_DENY_SCAN_TIMEOUT_MS / 1000} seconds and was stopped. What it had not read is not protected.`,
+      { level: 'warn' },
     )
-  } catch (error) {
-    // Stopped, it found nothing: the caller must not be handed a command
-    // without the denies it would have found.
-    signal.throwIfAborted()
-    // INVARIANT: what ripgrep listed counts, however it ended. It exits 2 if
-    // there was a directory it could not read, having listed the rest, and is
-    // killed after ten seconds. What it had not come to by then is not denied.
-    if (error instanceof RipgrepError) {
-      matches = error.listed
-      // A read-only bind also keeps the command from giving the mode back.
-      denyPaths.push(...unreadableDirectories(error.stderr, cwd, maxDepth))
-    }
-    logForDebugging(`[Sandbox] ripgrep scan failed: ${error}`, {
-      level: 'warn',
-    })
   }
-
-  // The names a match can lie under, by path component.
-  const directoryNames = [
-    ...dangerousDirectories,
-    '.git/hooks',
-    '.git/config',
-    '.git/HEAD',
-  ].map(name => normalizeCaseForComparison(name).split('/'))
-  // The git directories of the repositories found, whose submodules' are
-  // looked for below.
-  const gitDirs = new Set([path.join(cwd, '.git')])
-  for (const match of matches) {
-    const segments = path
-      .relative(cwd, path.resolve(cwd, match))
-      .split(path.sep)
-    const lower = segments.map(normalizeCaseForComparison)
-    // Where the dangerous name begins and how long it is: the first of
-    // `directoryNames` on the way down, else the file itself.
-    let at = segments.length - 1
-    let length = 1
-    // How deep the directory holding the name, `at`, may lie. One level less
-    // for `directoryNames`, all alike: each costs mounts that keep what holds
-    // it from being renamed or removed, and bwrap's start grows with them.
-    let deepest = maxDepth - 1
-    search: for (let i = 0; i < lower.length; i++) {
-      for (const name of directoryNames) {
-        if (name.every((component, k) => lower[i + k] === component)) {
-          at = i
-          length = name.length
-          deepest = maxDepth - 2
-          break search
-        }
-      }
-    }
-    if (at > deepest) continue
-    const found = segments.slice(0, at + length)
-    if (lower[at] === '.git') {
-      gitDirs.add(path.join(cwd, ...found.slice(0, at + 1)))
-      if (lower[at + 1] === 'head') found[at + 1] = 'hooks'
-    }
-    denyPaths.push(path.join(cwd, ...found))
-  }
-
-  // Not bounded by maxDepth, which bounds how much of the tree the scan reads:
-  // this reads only below each repository's `modules`, within limits of its
-  // own, and a submodule's repository lies three levels below its
-  // superproject's .git, or more. Only what is there now is found, as with the
-  // scan.
-  for (const gitDir of gitDirs) {
-    const { repositories, unreadable } = submoduleRepositories(gitDir)
-    denyPaths.push(...unreadable)
-    for (const repository of repositories) {
-      denyPaths.push(path.join(repository, 'hooks'))
-      if (!allowGitConfig) denyPaths.push(path.join(repository, 'config'))
-    }
+  // A read-only bind also keeps the command from giving the mode back.
+  for (const dir of scan.unlisted) denyPaths.push(dir)
+  for (const { holder, name } of scan.found) {
+    denyPaths.push(path.join(holder, name))
   }
 
   return [...new Set(denyPaths)]
@@ -2234,7 +1972,6 @@ async function generateFilesystemArgs(
   writeConfig: FsWriteRestrictionConfig | undefined,
   maskedFileBinds: Array<{ realPath: string; fakePath: string }> | undefined,
   maskedFileStoreDir: string | undefined,
-  ripgrepConfig: RipgrepConfig = { command: 'rg' },
   mandatoryDenySearchDepth: number = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   allowGitConfig = false,
   allowGitmodules = false,
@@ -2648,7 +2385,7 @@ async function generateFilesystemArgs(
     // recorded read-only deny dir — commands with no such covering directory
     // skip the extra stat/realpath/readdir syscalls entirely. Lazy
     // evaluation also means the derivation runs from inside the deny loop,
-    // AFTER the (unbounded) mandatory-deny ripgrep await below, keeping the
+    // AFTER the mandatory-deny scan's await below, keeping the
     // snapshot as close as possible to the denyRead loop that later acts on
     // the real filesystem.
     type StubSkipVetoInputs =
@@ -2748,7 +2485,6 @@ async function generateFilesystemArgs(
     const denyPaths = [
       ...configuredDenyPaths,
       ...(await linuxGetMandatoryDenyPaths(
-        ripgrepConfig,
         mandatoryDenySearchDepth,
         allowGitConfig,
         allowGitmodules,
@@ -3692,7 +3428,6 @@ export async function wrapCommandWithSandboxLinux(
     allowNestedUserNamespaces,
     allowAllUnixSockets,
     binShell,
-    ripgrepConfig = { command: 'rg' },
     mandatoryDenySearchDepth = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
     allowGitConfig = false,
     allowGitmodules = false,
@@ -3927,7 +3662,6 @@ export async function wrapCommandWithSandboxLinux(
       writeConfig,
       maskedFileBinds,
       maskedFileStoreDir,
-      ripgrepConfig,
       mandatoryDenySearchDepth,
       allowGitConfig,
       allowGitmodules,

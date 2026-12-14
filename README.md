@@ -14,8 +14,8 @@ npm install -g @sky-ai-eng/sandbox-runtime
 
 | Platform        | Mechanism                                             | Also needs                            |
 | --------------- | ----------------------------------------------------- | ------------------------------------- |
-| macOS           | `sandbox-exec` with a generated Seatbelt profile      | `ripgrep`                             |
-| Linux           | bubblewrap, with a seccomp filter                     | `bubblewrap`, `socat`, `ripgrep`      |
+| macOS           | `sandbox-exec` with a generated Seatbelt profile      | nothing                               |
+| Linux           | bubblewrap, with a seccomp filter                     | `bubblewrap`, `socat`                 |
 | Windows (alpha) | a dedicated local account, WFP filters, and file ACLs | a one-time elevated `windows-install` |
 
 See [Platforms](docs/platforms/README.md) for setup on each.

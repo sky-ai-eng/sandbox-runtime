@@ -3,9 +3,9 @@ import * as which from '../../src/utils/which.js'
 import * as platform from '../../src/utils/platform.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 
-// SandboxManager.checkDependencies() must only require ripgrep on Linux,
-// where linuxGetMandatoryDenyPaths() actually invokes it. macOS seatbelt
-// profiles take regex patterns directly and never spawn rg — see #156.
+// SandboxManager.checkDependencies() does not ask for ripgrep on any
+// platform: the paths to protect are looked for in-process. The argument that
+// named a ripgrep command is still taken, and ignored.
 
 let whichSpy: ReturnType<typeof spyOn>
 let platformSpy: ReturnType<typeof spyOn>
@@ -21,38 +21,28 @@ afterEach(() => {
 })
 
 describe('SandboxManager.checkDependencies: ripgrep', () => {
-  test('macOS: no error when rg is missing', () => {
-    platformSpy.mockReturnValue('macos')
-    whichSpy.mockImplementation((bin: string) =>
-      bin === 'rg' ? null : `/usr/bin/${bin}`,
-    )
+  for (const os of ['macos', 'linux'] as const) {
+    test(`${os}: no error when rg is missing`, () => {
+      platformSpy.mockReturnValue(os)
+      whichSpy.mockImplementation((bin: string) =>
+        bin === 'rg' || bin === 'custom-rg' ? null : `/usr/bin/${bin}`,
+      )
 
-    const result = SandboxManager.checkDependencies()
-
-    expect(result.errors).not.toContain('ripgrep (rg) not found')
-  })
-
-  test('linux: errors when rg is missing', () => {
-    platformSpy.mockReturnValue('linux')
-    whichSpy.mockImplementation((bin: string) =>
-      bin === 'rg' ? null : `/usr/bin/${bin}`,
-    )
-
-    const result = SandboxManager.checkDependencies()
-
-    expect(result.errors).toContain('ripgrep (rg) not found')
-  })
-
-  test('linux: honours explicit ripgrepConfig.command', () => {
-    platformSpy.mockReturnValue('linux')
-    whichSpy.mockImplementation((bin: string) =>
-      bin === 'custom-rg' ? null : `/usr/bin/${bin}`,
-    )
-
-    const result = SandboxManager.checkDependencies({ command: 'custom-rg' })
-
-    expect(result.errors).toContain('ripgrep (custom-rg) not found')
-  })
+      for (const result of [
+        SandboxManager.checkDependencies(),
+        SandboxManager.checkDependencies({ command: 'custom-rg' }),
+      ]) {
+        expect(result.errors.filter(error => /ripgrep|rg/.test(error))).toEqual(
+          [],
+        )
+      }
+      const asked = whichSpy.mock.calls.map((call: unknown[]) =>
+        String(call[0]),
+      )
+      expect(asked).not.toContain('rg')
+      expect(asked).not.toContain('custom-rg')
+    })
+  }
 })
 
 describe('SandboxManager.checkDependenciesAsync', () => {
@@ -67,7 +57,7 @@ describe('SandboxManager.checkDependenciesAsync', () => {
     expect(await p).toEqual(SandboxManager.checkDependencies())
   })
 
-  test('honours explicit ripgrepConfig.command', async () => {
+  test('ignores an explicit ripgrep command', async () => {
     platformSpy.mockReturnValue('linux')
     whichSpy.mockImplementation((bin: string) =>
       bin === 'custom-rg' ? null : `/usr/bin/${bin}`,
@@ -77,6 +67,6 @@ describe('SandboxManager.checkDependenciesAsync', () => {
       command: 'custom-rg',
     })
 
-    expect(result.errors).toContain('ripgrep (custom-rg) not found')
+    expect(result.errors.filter(error => /ripgrep|rg/.test(error))).toEqual([])
   })
 })
