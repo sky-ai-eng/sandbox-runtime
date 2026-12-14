@@ -469,20 +469,36 @@ describe.if(isMacOS)(
     const originalCwd = process.cwd()
     // The canonical tmpdir (/private/var/...), which is what Seatbelt sees.
     const BASE = realpathSync(mkdtempSync(join(tmpdir(), 'seatbelt-found-')))
-    const WORK = join(BASE, 'work')
+    // A new pair for each test: a git process that outlives its command (the
+    // maintenance git starts after a commit) must not write into the next
+    // test's repository.
+    let WORK: string
     // An allowed write path outside the working directory, as /tmp/claude
     // is by default. On the same volume, so a `mv` is a rename and no copy.
-    const OUTSIDE = join(BASE, 'outside')
-    const HOOK = join(WORK, 'r/.git/hooks/pre-commit')
+    let OUTSIDE: string
+    let HOOK: string
+    let tests = 0
+    // git with none of this host's configuration, and nothing in the
+    // background.
+    const GIT_ENV = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    }
+    const GIT = `git -c user.email=t@example.com -c user.name=t -c gc.auto=0 -c maintenance.auto=false`
     const git = (cwd: string, ...args: string[]): void => {
       const result = spawnSync(
-        'git',
-        ['-c', 'user.email=t@example.com', '-c', 'user.name=t', ...args],
-        { cwd, encoding: 'utf8' },
+        '/bin/sh',
+        ['-c', `${GIT} "$@"`, 'git', ...args],
+        {
+          cwd,
+          encoding: 'utf8',
+          env: GIT_ENV,
+        },
       )
       if (result.status !== 0) throw new Error(result.stderr)
     }
-    const COMMIT = `git -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m next`
+    const COMMIT = `${GIT} commit -q --allow-empty -m next`
 
     function run(command: string, allowOnly: string[] = [WORK, OUTSIDE]) {
       const wrapped = wrapCommandWithSandboxMacOS({
@@ -495,16 +511,19 @@ describe.if(isMacOS)(
         shell: true,
         encoding: 'utf8',
         timeout: 20000,
+        env: GIT_ENV,
       })
     }
 
     beforeEach(() => {
-      rmSync(WORK, { recursive: true, force: true })
-      rmSync(OUTSIDE, { recursive: true, force: true })
-      mkdirSync(OUTSIDE, { recursive: true })
+      WORK = join(BASE, `work-${++tests}`)
+      OUTSIDE = join(BASE, `outside-${tests}`)
+      HOOK = join(WORK, 'r/.git/hooks/pre-commit')
+      mkdirSync(OUTSIDE)
       mkdirSync(join(WORK, 'r'), { recursive: true })
       git(join(WORK, 'r'), 'init', '-q')
       git(join(WORK, 'r'), 'commit', '-q', '--allow-empty', '-m', 'first')
+      mkdirSync(join(WORK, 'r/.git/hooks'), { recursive: true })
       writeFileSync(HOOK, ORIGINAL)
       make(WORK, 'plain/sub')
       make(WORK, 'plain/file', 'x')
