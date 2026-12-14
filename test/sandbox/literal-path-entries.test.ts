@@ -2307,7 +2307,8 @@ describe.if(!isWindows)('an entry marked literal', () => {
     expect(loaded.kind === 'ok' && loaded.config.filesystem).toEqual(
       config.filesystem,
     )
-    expect(loadConfigFromString(JSON.stringify(config))?.filesystem).toEqual(
+    const line = loadConfigFromString(JSON.stringify(config))
+    expect(line.kind === 'ok' && line.config.filesystem).toEqual(
       config.filesystem,
     )
   })

@@ -533,18 +533,19 @@ async function main(): Promise<void> {
 
             controlReader.on('line', line => {
               receivedAnyLine = true
-              const newConfig = loadConfigFromString(line)
-              if (newConfig) {
+              const update = loadConfigFromString(line)
+              if (update.kind === 'ok') {
                 logForDebugging(
-                  `Config updated from control fd: ${JSON.stringify(newConfig)}`,
+                  `Config updated from control fd: ${JSON.stringify(update.config)}`,
                 )
-                SandboxManager.updateConfig(newConfig)
-              } else if (line.trim()) {
-                // The caller has to learn its update was dropped whether
-                // or not it runs srt with --debug; the line itself stays
-                // in the debug log rather than on the terminal.
+                SandboxManager.updateConfig(update.config)
+              } else if (update.kind === 'invalid') {
+                // The caller has to learn its update was dropped, and which
+                // fields made it invalid, whether or not it runs srt with
+                // --debug; the line itself stays in the debug log rather
+                // than on the terminal.
                 console.error(
-                  `Invalid config on control fd ${controlFd}: ignored, previous config still in force`,
+                  `Invalid config on control fd ${controlFd} (${update.reason}): ignored, previous config still in force`,
                 )
                 logForDebugging(
                   `Invalid config on control fd (ignored): ${line}`,

@@ -2512,5 +2512,19 @@ describe('Config Validation', () => {
         }),
       ).toEqual([{ path: ['network', block], keys: [key] }])
     })
+
+    test.each([
+      ['seccomp', { aplyPath: '/opt/vetted/apply-seccomp' }, 'aplyPath'],
+      ['ripgrep', { command: 'rg', comand: 'rg-custom' }, 'comand'],
+      [
+        'git',
+        { safeDirectories: [], safeDirectory: ['/srv/repo'] },
+        'safeDirectory',
+      ],
+    ])('are rejected in %s', (block, value, key) => {
+      expect(unknownKeyIssues({ ...base(), [block]: value })).toEqual([
+        { path: [block], keys: [key] },
+      ])
+    })
   })
 })

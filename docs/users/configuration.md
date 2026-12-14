@@ -8,7 +8,7 @@ srt --settings /path/to/srt-settings.json <command>
 
 A program that embeds the library passes the same structure to `SandboxManager.initialize()` as a `SandboxRuntimeConfig`. See [Using the library](library.md).
 
-The top level, `network`, `filesystem`, and `credentials` accept only the keys listed in these pages, and so does every object inside `network` and `credentials` (`network.tlsTerminate`, `network.parentProxy`, `network.mitmProxy`, and each entry of `credentials.files` and `credentials.envVars`, for example). Any other key in them fails validation, so a misspelled key or an option from a newer release is an error instead of being ignored. `srt` validates the settings file and each `--control-fd` line. `SandboxManager.initialize()` does not validate, so a program that builds its config at run time checks it with `SandboxRuntimeConfigSchema.safeParse()`.
+Every object in the configuration accepts only the keys the library's `SandboxRuntimeConfig` type defines, except `windows`, which ignores keys it does not know. Any other key fails validation, so a misspelled key or an option from a newer release is an error instead of being ignored. `network.deniedDomainReasons` and `ignoreViolations` are maps, and their keys are yours to choose. `srt` validates the settings file and each `--control-fd` line. `SandboxManager.initialize()` does not run this validation, so a program that builds its config at run time checks it with `SandboxRuntimeConfigSchema.safeParse()`.
 
 ## Example
 

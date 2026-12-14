@@ -1009,7 +1009,7 @@ export const IgnoreViolationsConfigSchema = z
 /**
  * Ripgrep configuration schema
  */
-export const RipgrepConfigSchema = z.object({
+export const RipgrepConfigSchema = z.strictObject({
   command: z.string().describe('The ripgrep command to execute'),
   args: z
     .array(z.string())
@@ -1028,7 +1028,7 @@ export const RipgrepConfigSchema = z.object({
  * `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`
  * env vars — see `buildGitConfigEnv` in `sandbox-utils.ts`.
  */
-export const GitConfigSchema = z.object({
+export const GitConfigSchema = z.strictObject({
   safeDirectories: z
     .array(z.string())
     .default([])
@@ -1140,7 +1140,7 @@ export const WindowsConfigSchema = z.object({
 /**
  * Seccomp configuration schema (Linux only)
  */
-export const SeccompConfigSchema = z.object({
+export const SeccompConfigSchema = z.strictObject({
   applyPath: z.string().optional().describe('Path to the apply-seccomp binary'),
   argv0: z
     .string()

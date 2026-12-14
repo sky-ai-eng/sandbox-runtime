@@ -327,6 +327,38 @@ describe.skipIf(isWindows)('--control-fd', () => {
     expect(allStderr).not.toContain('not-an-object')
   })
 
+  it('should name an unknown key on stderr and drop the line', async () => {
+    const testScript = writeScript('sleep 0.3\necho "COMPLETED"')
+    const env = { ...process.env }
+    delete env.SRT_DEBUG
+
+    const { child, exited, stdout, stderr } = spawnSrt(
+      ['--control-fd', '3', '--', testScript],
+      ['inherit', 'pipe', 'pipe', 'pipe'],
+      env,
+    )
+
+    const controlFd = child.stdio[3] as Writable
+    controlFd.write(
+      JSON.stringify({
+        network: {
+          allowedDomains: [],
+          deniedDomains: [],
+          allowedDomain: ['value-not-echoed.example'],
+        },
+        filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+      }) + '\n',
+    )
+
+    expect(await exited).toBe(0)
+    expect(stdout.join('')).toContain('COMPLETED')
+    const allStderr = stderr.join('')
+    expect(allStderr).toContain(
+      'Invalid config on control fd 3 (network.allowedDomain: unknown key): ignored, previous config still in force',
+    )
+    expect(allStderr).not.toContain('value-not-echoed')
+  })
+
   it('should ignore empty lines on control fd', async () => {
     const testScript = writeScript('sleep 0.3\necho "DONE"')
 
