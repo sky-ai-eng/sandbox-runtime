@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
@@ -38,6 +46,9 @@ describe('classifyPath', () => {
     ['docs/users/filesystem.md', 'documentation'],
     ['.github/pull_request_template.md', 'documentation'],
     ['LICENSE', 'documentation'],
+    ['tsconfig.test.json', 'code'],
+    ['test/fixtures/notes.md', 'tests'],
+    ['test/fixtures/LICENSE', 'tests'],
     ['package-lock.json', 'generated'],
     ['vendor/srt-win-src/Cargo.lock', 'generated'],
     ['CHANGELOG.md', 'generated'],
@@ -175,6 +186,125 @@ describe('scanFile', () => {
     ])
   })
 
+  it('reads a regular expression literal as one token', () => {
+    expect(
+      kinds(
+        'a.ts',
+        [
+          'const token = /^[a-z`]+$/',
+          '// one',
+          "s.replace(/\\/*$/, '')",
+          '// two',
+          'if (/["\']/.test(s)) x()',
+          '// three',
+          'const half = total / 2 // a division',
+          'const q = a / b / c',
+          '// four',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      'code',
+      'comment',
+      'code',
+      'comment',
+      'code',
+      'comment',
+      'code',
+      'code',
+      'comment',
+    ])
+  })
+
+  it('follows a template literal through escapes and nested templates', () => {
+    expect(
+      kinds(
+        'a.ts',
+        [
+          'const a = `x \\` y`',
+          '// one',
+          "const b = `'${p.replace(/'/g, `'\\\\''`)}'`",
+          '// two',
+          'const c = `${{ a: 1 }.a} ${',
+          '  // inside the expression',
+          '  f({ b: `}` })',
+          '} // not a comment`',
+          '// three',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      'code',
+      'comment',
+      'code',
+      'comment',
+      'code',
+      'comment',
+      'code',
+      'code',
+      'comment',
+    ])
+  })
+
+  it('reads an interpreter line as a comment', () => {
+    expect(kinds('cli.ts', '#!/usr/bin/env node\nrun()\n')).toEqual([
+      'comment',
+      'code',
+    ])
+  })
+
+  it('follows a Rust string over several lines', () => {
+    expect(
+      kinds(
+        'a.rs',
+        [
+          'let s = "a \\',
+          '  // still the string \\" */',
+          '  /usr/*/bin";',
+          '// one',
+          'let c = cr#"',
+          '// raw',
+          '"#;',
+          '// two',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      'code',
+      'code',
+      'code',
+      'comment',
+      'code',
+      'code',
+      'code',
+      'comment',
+    ])
+  })
+
+  it('reads a Java text block and a C include line as code', () => {
+    expect(
+      kinds(
+        'A.java',
+        ['String s = """', '    /* glob', '    """;', '// one'].join('\n'),
+      ),
+    ).toEqual(['code', 'code', 'code', 'comment'])
+    expect(
+      kinds('a.c', ['#include <sys/*.h>', '// one', 'int x;'].join('\n')),
+    ).toEqual(['code', 'comment', 'code'])
+  })
+
+  it('reads comments in a tsconfig file', () => {
+    expect(
+      kinds('tsconfig.test.json', '{\n  // why\n  "a": "// no"\n}\n'),
+    ).toEqual(['code', 'comment', 'code', 'code'])
+  })
+
+  it('ignores a byte order mark', () => {
+    expect(kinds('a.ts', '\uFEFF// one\nx()\n')).toEqual(['comment', 'code'])
+    expect(kinds('hook', '\uFEFF#!/bin/sh\n# one\nx\n')).toEqual([
+      'comment',
+      'comment',
+      'code',
+    ])
+  })
+
   it('keeps line numbers aligned for CRLF files', () => {
     expect(kinds('a.ts', '// a\r\n\r\nx()\r\n')).toEqual([
       'comment',
@@ -276,11 +406,51 @@ describe('parseUnifiedDiff', () => {
       ['', 'new.ts', false],
       ['gone.ts', '', false],
       ['old name.ts', 'test/new.test.ts', false],
-      ['', '', true],
+      ['x.jar', 'x.jar', true],
     ])
     expect(files[0]!.added).toEqual([{ no: 1, text: 'x' }])
     expect(pathOf(files[1]!)).toBe('gone.ts')
     expect(pathOf(files[2]!)).toBe('test/new.test.ts')
+  })
+
+  it('names a file that has no "---" and "+++" lines', () => {
+    const files = parseUnifiedDiff(
+      [
+        'diff --git a/a b.ts b/a b.ts',
+        'old mode 100644',
+        'new mode 100755',
+        'diff --git a/empty.ts b/empty.ts',
+        'new file mode 100644',
+        'index 0000000..e69de29',
+        'diff --git a/gone.bin b/gone.bin',
+        'deleted file mode 100644',
+        'Binary files a/gone.bin and /dev/null differ',
+        'diff --git a/old.ts b/dir/new.ts',
+        'similarity index 100%',
+        'rename from old.ts',
+        'rename to dir/new.ts',
+      ].join('\n'),
+    )
+    expect(files.map(f => [f.oldPath, f.newPath, f.binary])).toEqual([
+      ['a b.ts', 'a b.ts', false],
+      ['', 'empty.ts', false],
+      ['gone.bin', '', true],
+      ['old.ts', 'dir/new.ts', false],
+    ])
+  })
+
+  it('undoes the quoting git puts on a path', () => {
+    const [f] = parseUnifiedDiff(
+      [
+        'diff --git "a/ct\\001l \\"q\\"\\303\\251.ts" "b/ct\\001l \\"q\\"\\303\\251.ts"',
+        '--- "a/ct\\001l \\"q\\"\\303\\251.ts"',
+        '+++ "b/ct\\001l \\"q\\"\\303\\251.ts"',
+        '@@ -0,0 +1 @@',
+        '+x',
+      ].join('\n'),
+    )
+    expect(f!.newPath).toBe('ct\u0001l "q"é.ts')
+    expect(f!.oldPath).toBe(f!.newPath)
   })
 
   it('refuses a malformed hunk header', () => {
@@ -384,12 +554,21 @@ describe('renderTable', () => {
 })
 
 describe.skipIf(process.platform === 'win32')('pr-lines', () => {
+  // A git variable inherited from a hook or a rebase would point these
+  // commands at the caller's repository, and a user's git config would change
+  // what they do.
+  const env: Record<string, string> = { GIT_CONFIG_NOSYSTEM: '1' }
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && !k.startsWith('GIT_')) env[k] = v
+  }
+  env.GIT_CONFIG_GLOBAL = '/dev/null'
+
   function git(cwd: string, ...args: string[]): void {
-    const r = spawnSync('git', args, { cwd, encoding: 'utf8' })
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', env })
     if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
   }
 
-  function write(root: string, path: string, content: string): void {
+  function write(root: string, path: string, content: string | Buffer): void {
     mkdirSync(dirname(join(root, path)), { recursive: true })
     writeFileSync(join(root, path), content)
   }
@@ -398,44 +577,60 @@ describe.skipIf(process.platform === 'win32')('pr-lines', () => {
     return spawnSync(process.execPath, [script, '--no-gh', ...args], {
       cwd,
       encoding: 'utf8',
+      env,
     })
   }
 
-  /** A repository with a base branch that moved on after `feature` was cut. */
-  function fixture(): string {
+  /**
+   * Runs `body` in a repository whose base branch moved on after `feature`
+   * was cut, and removes the repository afterwards.
+   */
+  function withFixture(body: (root: string) => void): void {
     const root = mkdtempSync(join(tmpdir(), 'pr-lines-'))
-    git(root, 'init', '--quiet', '--initial-branch=main')
-    git(root, 'config', 'user.email', 'test@example.com')
-    git(root, 'config', 'user.name', 'Test')
-    git(root, 'config', 'commit.gpgsign', 'false')
-    git(root, 'remote', 'add', 'origin', root)
-    write(root, 'src/a.ts', '// header\nexport const a = 1\n')
-    git(root, 'add', '.')
-    git(root, 'commit', '--quiet', '-m', 'first')
+    try {
+      git(root, 'init', '--quiet', '--initial-branch=main')
+      git(root, 'config', 'user.email', 'test@example.com')
+      git(root, 'config', 'user.name', 'Test')
+      git(root, 'remote', 'add', 'origin', root)
+      write(root, 'src/a.ts', '// header\nexport const a = 1\n')
+      write(root, 'src/moved.ts', 'export const moved = 1\n')
+      write(root, 'src/run.sh', '#!/bin/sh\necho run\n')
+      write(root, 'img.bin', Buffer.from([0, 1, 2, 3]))
+      git(root, 'add', '.')
+      git(root, 'commit', '--quiet', '-m', 'first')
 
-    git(root, 'checkout', '--quiet', '-b', 'feature')
-    write(
-      root,
-      'src/a.ts',
-      '// header\n// second line\nexport const a = 2\n\nexport const b = 3\n',
-    )
-    write(root, 'test/a.test.ts', '// checks a\nexpect(a).toBe(2)\n')
-    write(root, 'docs/a.md', '# A\n\nText.\n')
-    write(root, 'package-lock.json', '{}\n')
-    git(root, 'add', '.')
-    git(root, 'commit', '--quiet', '-m', 'feature')
+      git(root, 'checkout', '--quiet', '-b', 'feature')
+      write(
+        root,
+        'src/a.ts',
+        '// header\n// second line\nexport const a = 2\n\nexport const b = 3\n',
+      )
+      write(root, 'test/a.test.ts', '// checks a\nexpect(a).toBe(2)\n')
+      write(root, 'docs/a.md', '# A\n\nText.\n')
+      write(root, 'package-lock.json', '{}\n')
+      write(root, 'img.bin', Buffer.from([0, 9, 9, 9]))
+      write(root, 'src/empty.ts', '')
+      renameSync(join(root, 'src/moved.ts'), join(root, 'src/moved2.ts'))
+      chmodSync(join(root, 'src/run.sh'), 0o755)
+      git(root, 'add', '.')
+      git(root, 'commit', '--quiet', '-m', 'feature')
 
-    git(root, 'checkout', '--quiet', 'main')
-    write(root, 'src/unrelated.ts', 'export const later = true\n')
-    git(root, 'add', '.')
-    git(root, 'commit', '--quiet', '-m', 'main moved on')
-    git(root, 'checkout', '--quiet', 'feature')
-    return root
+      git(root, 'checkout', '--quiet', 'main')
+      write(root, 'src/unrelated.ts', 'export const later = true\n')
+      git(root, 'add', '.')
+      git(root, 'commit', '--quiet', '-m', 'main moved on')
+      git(root, 'checkout', '--quiet', 'feature')
+      git(root, 'fetch', '--quiet', 'origin')
+      // The remote is this repository, whose checked-out branch is no default.
+      git(root, 'remote', 'set-head', 'origin', 'main')
+      body(root)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   }
 
   it('counts a branch from its merge base and prints the table', () => {
-    const root = fixture()
-    try {
+    withFixture(root => {
       const r = prLines(root, '--base', 'main', '--explain')
       expect(r.status).toBe(0)
       expect(r.stdout).toBe(
@@ -452,20 +647,23 @@ describe.skipIf(process.platform === 'win32')('pr-lines', () => {
       )
       expect(r.stderr).toContain('base        main  (--base)')
       expect(r.stderr).toContain(
-        '4 file(s) changed; excluded: generated +1/-0, blank +2/-0',
+        '8 file(s) changed; excluded: generated +1/-0, 1 binary file(s), blank +2/-0',
       )
       expect(r.stderr).toContain('[generated, excluded]')
+      expect(r.stderr).toMatch(/img\.bin +\[binary, excluded\]/)
+      for (const path of ['src/empty.ts', 'src/moved2.ts', 'src/run.sh']) {
+        expect(r.stderr).toContain(`  ${path}`)
+      }
       expect(r.stderr).not.toContain('unrelated.ts')
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
+    })
   })
 
   it('reads the base from branch.<name>.prBase, and counts the working tree on request', () => {
-    const root = fixture()
-    try {
+    withFixture(root => {
       git(root, 'config', 'branch.feature.prBase', 'main')
       write(root, 'src/a.ts', '// header\nexport const a = 1\n// uncommitted\n')
+      symlinkSync('a.ts', join(root, 'src/link.ts'))
+      git(root, 'add', '-N', 'src/link.ts')
 
       const committed = prLines(root, '--json')
       expect(committed.status).toBe(0)
@@ -482,29 +680,57 @@ describe.skipIf(process.platform === 'win32')('pr-lines', () => {
       expect(worktree.status).toBe(0)
       const second = JSON.parse(worktree.stdout)
       expect(second.worktree).toBe(true)
-      expect(second.buckets.code).toEqual({ added: 0, removed: 0 })
+      // The link's one line is its target's name, which is no comment.
+      expect(second.buckets.code).toEqual({ added: 1, removed: 0 })
       expect(second.buckets.codeComments).toEqual({ added: 1, removed: 0 })
       expect(second.files.map((f: { path: string }) => f.path)).toContain(
         'src/a.ts',
       )
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
+    })
   })
 
-  it('refuses a branch with nothing to count, and an unknown flag', () => {
-    const root = fixture()
-    try {
+  it('falls back to the default branch, and says when the branch tracks another remote', () => {
+    withFixture(root => {
+      const plain = prLines(root, '--no-fetch')
+      expect(plain.status).toBe(0)
+      expect(plain.stderr).toContain('base        origin/main  (')
+      expect(plain.stderr).not.toContain('tracks the remote')
+      expect(plain.stdout).toContain('| Code          |     2 |       1 |')
+
+      git(root, 'remote', 'add', 'other', root)
+      git(root, 'config', 'branch.feature.remote', 'other')
+      const tracked = prLines(root, '--no-fetch')
+      expect(tracked.status).toBe(0)
+      expect(tracked.stderr).toContain(
+        'feature tracks the remote "other", but the base was read from "origin"; pass --remote other',
+      )
+    })
+  })
+
+  it('reads --head as a ref when a path has the same name', () => {
+    withFixture(root => {
+      git(root, 'branch', 'src', 'feature')
+      git(root, 'checkout', '--quiet', 'main')
+      const r = prLines(root, '--base', 'main', '--head', 'src')
+      expect(r.status).toBe(0)
+      expect(r.stdout).toContain('| Code          |     2 |       1 |')
+    })
+  })
+
+  it('refuses a branch with nothing to count, an unknown remote, and an unknown flag', () => {
+    withFixture(root => {
       git(root, 'checkout', '--quiet', 'main')
       const same = prLines(root, '--base', 'main')
       expect(same.status).toBe(1)
       expect(same.stderr).toContain('nothing to count')
 
+      const remote = prLines(root, '--base', 'main', '--remote', 'nope')
+      expect(remote.status).toBe(1)
+      expect(remote.stderr).toContain('no remote named "nope"')
+
       const bad = prLines(root, '--nope')
       expect(bad.status).toBe(2)
       expect(bad.stderr).toContain('unknown argument "--nope"')
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
+    })
   })
 })

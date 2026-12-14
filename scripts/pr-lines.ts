@@ -25,7 +25,7 @@
 //   4. the repository's default branch
 
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type Pair,
@@ -188,12 +188,16 @@ class Repo {
     return this.isCommit(ref) ? ref : null
   }
 
-  /** The requested remote, else origin, else the only remote. */
-  resolveRemote(requested: string): string {
-    const remotes = this.git(['remote'])
+  remotes(): string[] {
+    return this.git(['remote'])
       .split('\n')
       .map(l => l.trim())
       .filter(l => l !== '')
+  }
+
+  /** The requested remote, else origin, else the only remote. */
+  resolveRemote(requested: string): string {
+    const remotes = this.remotes()
     if (requested !== '') {
       if (remotes.includes(requested)) return requested
       throw new Error(
@@ -265,11 +269,15 @@ class Repo {
    * from a commit this clone has not seen on the base gets an older merge
    * base, and the diff takes in other people's work.
    */
-  fetchBase(remote: string, ref: string): void {
-    const prefix = `${remote}/`
-    if (!ref.startsWith(prefix)) return // a local ref or a sha
+  fetchBase(ref: string): void {
+    const remote = this.remotes().find(
+      name =>
+        ref.startsWith(`${name}/`) &&
+        this.ok(['show-ref', '--verify', '--quiet', `refs/remotes/${ref}`]),
+    )
+    if (remote === undefined) return // a local ref or a sha
     this.git(
-      ['fetch', '--quiet', '--no-tags', remote, ref.slice(prefix.length)],
+      ['fetch', '--quiet', '--no-tags', remote, ref.slice(remote.length + 1)],
       30,
     )
   }
@@ -295,32 +303,46 @@ class Repo {
   }
 
   /**
-   * The comparison the counts are built from. Every setting a user's git
-   * config could change is fixed on the command line, so two people get the
-   * same table from the same commits.
+   * The comparison the counts are built from. The settings a user's git
+   * config most often changes are fixed on the command line, so two people
+   * get the same table from the same commits.
    */
   diff(from: string, to: string): string {
     const args = [
       '-c',
       'core.quotepath=false',
+      '-c',
+      'diff.renameLimit=1000',
       'diff',
       '--unified=0',
       '--no-color',
       '--no-ext-diff',
       '--no-textconv',
       '--find-renames',
+      '--submodule=short',
+      '--ignore-submodules=none',
       '--diff-algorithm=myers',
       '--src-prefix=a/',
       '--dst-prefix=b/',
       from,
     ]
     if (to !== '') args.push(to)
+    // A ref that is also a path is read as the ref.
+    args.push('--')
     return this.git(args, 120)
   }
 
-  /** A file at a revision, or in the working tree when rev is empty. */
+  /**
+   * A file at a revision, or in the working tree when rev is empty. A
+   * symbolic link's content is its target, as git stores it.
+   */
   blob(rev: string, path: string): string {
-    if (rev === '') return readFileSync(join(this.root, path), 'utf8')
+    if (rev === '') {
+      const file = join(this.root, path)
+      return lstatSync(file).isSymbolicLink()
+        ? readlinkSync(file)
+        : readFileSync(file, 'utf8')
+    }
     return this.git(['show', `${rev}:${path}`], 30)
   }
 }
@@ -582,10 +604,12 @@ function main(argv: string[]): void {
   }
 
   const r = Repo.open()
+  const warns: string[] = []
   try {
     o.remote = r.resolveRemote(o.remote)
   } catch (e) {
-    if (o.base === '') throw e
+    // A clone with no usable remote can still count against a local --base.
+    if (o.base === '' || o.remote !== '') throw e
   }
 
   // --worktree counts what is on disk, which cannot also be another ref.
@@ -603,12 +627,31 @@ function main(argv: string[]): void {
         ? headBranch
         : 'detached HEAD'
 
-  const warns: string[] = []
   const base = resolveBase(r, o, headBranch, warns)
+
+  // The pull request lookup and the default branch both read o.remote. A
+  // branch that tracks another remote may have its pull request there.
+  if (
+    o.base === '' &&
+    headBranch !== '' &&
+    !base.source.startsWith('branch.')
+  ) {
+    let tracked = ''
+    try {
+      tracked = r.git(['config', '--get', `branch.${headBranch}.remote`]).trim()
+    } catch {
+      // Not set.
+    }
+    if (tracked !== '' && tracked !== '.' && tracked !== o.remote) {
+      warns.push(
+        `${headBranch} tracks the remote ${JSON.stringify(tracked)}, but the base was read from ${JSON.stringify(o.remote)}; pass --remote ${tracked} if the pull request is there`,
+      )
+    }
+  }
 
   if (!o.noFetch) {
     try {
-      r.fetchBase(o.remote, base.ref)
+      r.fetchBase(base.ref)
     } catch (e) {
       warns.push(
         `could not refresh ${base.ref} (${text(e)}); counting against this clone's copy, which may be behind`,

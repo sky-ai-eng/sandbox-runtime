@@ -21,8 +21,8 @@ PR in the same body.
 
 <!--
 Why this change exists, for a reviewer who has NOT read the ticket. A few
-sentences: the symptom, the root cause, and the blast radius only when it
-changes how carefully this should be reviewed. If it's security-adjacent, say
+sentences: the symptom, the root cause, and how much it affects only when
+that changes how carefully this should be reviewed. If it's security-adjacent, say
 plainly whether it's an actual hole in the sandbox or defense-in-depth /
 hygiene.
 -->
