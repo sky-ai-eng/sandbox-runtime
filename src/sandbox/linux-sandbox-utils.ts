@@ -543,6 +543,31 @@ export function unreadableDirectories(
 }
 
 /**
+ * How much of one repository's `modules` {@link submoduleRepositories} reads,
+ * and how many repositories it denies there. Past either, the whole of it is
+ * denied in one mount: a sandboxed command can fill `modules` with
+ * directories, which would otherwise slow every later wrap without bound, or
+ * with directories that look like repositories, whose mounts would take the
+ * profile past bwrap's argument limit.
+ */
+const SUBMODULE_WALK_MAX_DIRECTORIES = 10_000
+const SUBMODULE_WALK_MAX_REPOSITORIES = 500
+
+/**
+ * What git keeps in a repository that the walk does not go into below one:
+ * `hooks` is denied whole, and the others are large or hold files named after
+ * refs, where a branch named `config` would be taken for a repository.
+ */
+const REPOSITORY_CONTENTS: ReadonlySet<string> = new Set([
+  'hooks',
+  'lfs',
+  'logs',
+  'objects',
+  'refs',
+  'rr-cache',
+])
+
+/**
  * The repositories git keeps for the submodules of the repository whose git
  * directory is `gitDir`, at any depth, and the directories of this user's own
  * among them that cannot be looked into, which the caller denies whole.
@@ -550,15 +575,23 @@ export function unreadableDirectories(
  * A submodule's repository is `<gitDir>/modules/<name>`, where the name may
  * hold slashes, and its own submodules are in its `modules` in turn
  * (`modules/a/modules/b`). A directory there is taken for a repository when
- * it holds a file named HEAD, as the scan knows one by its `.git/HEAD`, and
- * nothing else in a repository is looked at, so neither its objects are read
- * nor a ref named HEAD mistaken for one. Links are not followed, as the scan
- * follows none.
+ * it holds a file named `config`. Links are not followed, as the scan follows
+ * none.
+ *
+ * THREAT: what a sandboxed command left there decides what the next wrap
+ * finds. A repository is known by its config because that is the one file in
+ * it the sandbox protects; its HEAD can be moved aside for a command and back
+ * after. With `allowGitConfig` the config is not protected, but then it can
+ * already point `core.hooksPath` anywhere. And the walk goes on below a
+ * repository, since a directory on the way to one (`libs` of `libs/lib`) is
+ * the command's to write a config into.
  */
 function submoduleRepositories(gitDir: string): {
   repositories: string[]
   unreadable: string[]
 } {
+  const modulesDir = path.join(gitDir, 'modules')
+  const whole = { repositories: [], unreadable: [modulesDir] }
   const repositories: string[] = []
   const unreadable: string[] = []
   // THREAT: what cannot be listed could hold a repository, and its mode is
@@ -579,8 +612,10 @@ function submoduleRepositories(gitDir: string): {
     return undefined
   }
   // A `modules` directory is never a repository itself; what is below it may be.
-  const pending = [{ dir: path.join(gitDir, 'modules'), modules: true }]
+  const pending = [{ dir: modulesDir, modules: true }]
+  let read = 0
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (++read > SUBMODULE_WALK_MAX_DIRECTORIES) return whole
     const { dir, modules } = next
     let entries: fs.Dirent[]
     try {
@@ -592,20 +627,20 @@ function submoduleRepositories(gitDir: string): {
       }
       continue
     }
-    const holdsHead = entries.some(
-      entry =>
-        !entry.isDirectory() &&
-        normalizeCaseForComparison(entry.name) === 'head',
-    )
-    if (!modules && holdsHead) {
+    const repository =
+      !modules &&
+      entries.some(entry => !entry.isDirectory() && entry.name === 'config')
+    if (repository) {
       repositories.push(dir)
-      pending.push({ dir: path.join(dir, 'modules'), modules: true })
-      continue
+      if (repositories.length > SUBMODULE_WALK_MAX_REPOSITORIES) return whole
     }
     for (const entry of entries) {
-      if (entry.isDirectory()) {
-        pending.push({ dir: path.join(dir, entry.name), modules: false })
-      }
+      if (!entry.isDirectory()) continue
+      if (repository && REPOSITORY_CONTENTS.has(entry.name)) continue
+      pending.push({
+        dir: path.join(dir, entry.name),
+        modules: repository && entry.name === 'modules',
+      })
     }
   }
   return { repositories, unreadable }
@@ -744,9 +779,10 @@ async function linuxGetMandatoryDenyPaths(
   }
 
   // Not bounded by maxDepth, which bounds how much of the tree the scan reads:
-  // this reads only each repository's `modules`, and a submodule's repository
-  // lies three levels below its superproject's .git, or more. Only what is
-  // there now is found, as with the scan.
+  // this reads only below each repository's `modules`, within limits of its
+  // own, and a submodule's repository lies three levels below its
+  // superproject's .git, or more. Only what is there now is found, as with the
+  // scan.
   for (const gitDir of gitDirs) {
     const { repositories, unreadable } = submoduleRepositories(gitDir)
     denyPaths.push(...unreadable)

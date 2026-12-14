@@ -74,7 +74,8 @@ On Linux, the sandbox uses `ripgrep` to scan for dangerous files in subdirectori
 - A directory of the user's own that the scan cannot read is denied whole.
 - A dangerous directory other than a repository's hooks is seen only if it holds a file directly. Below the working directory, one that is empty or does not exist yet can be filled.
 - A repository with no `hooks` directory has an empty file in its place while a command runs. This stops `git init` from being run again there and a hook from being installed.
-- The repositories of the submodules of each repository found, in its `.git/modules/`, are found at any depth. Like the rest of the scan, this looks at what is there when the command starts, so a submodule the command clones is not protected until the next command.
+- The repositories of the submodules of each repository found, in its `.git/modules/`, are found at any depth. A directory there is taken for one when it holds a `config` file. Like the rest of the scan, this looks at what is there when the command starts, so a submodule the command clones is not protected until the next command.
+- A `.git/modules/` that holds more than 500 repositories, or more than 10,000 directories, is denied whole instead. Every submodule's repository in it is then read-only while a command runs, so a `git commit` or `git fetch` in a submodule fails.
 
 Set the depth with `mandatoryDenySearchDepth`:
 
@@ -99,12 +100,12 @@ Set the depth with `mandatoryDenySearchDepth`:
 Below the working directory, every `.git`, `.git/hooks`, `.git/modules`, `.claude`, `.claude/commands`, `.claude/agents`, `.vscode`, and `.idea` directory is kept in place, and so is every directory directly in a `.git/modules`: it cannot be renamed, removed, or created from inside the sandbox, and no directory can be renamed into its place. A command therefore cannot move a repository's `.git` aside, write a hook, and move it back.
 
 - `mv`, `rmdir`, or `mkdir` of such a directory fails with `EPERM` ("Operation not permitted"). `git init` and `git clone` into a directory below the working directory fail for the same reason.
-- `git submodule update --init` and `git submodule absorbgitdirs` fail for a submodule that has no repository in `.git/modules/` yet, in the working directory's repository too, because git makes that repository there.
+- `git submodule add`, `git submodule absorbgitdirs`, and a `git submodule update` that has to clone a submodule fail, in the working directory's repository too, because git makes the submodule's repository in `.git/modules/`.
 - This holds whether or not the directory holds anything protected. A `git checkout` or `git worktree add` that has to make `pkg/.claude/` fails, and `rm -rf pkg` leaves `pkg/.claude/` behind.
 - In a subdirectory, a `.git` that is a file (a worktree's or a submodule's) can be written, renamed, and removed.
 - Any other directory can be renamed, including one that holds a nested repository. A command can move such a directory to another allowed write path outside the working directory, where its hooks are not protected, and move it back. On Linux that directory is pinned (see [Pinned directories](#pinned-directories)).
 - The same holds for a submodule's repository deeper in `.git/modules/`: a submodule's own submodule (`.git/modules/a/modules/b`), or one whose name holds a slash (`.git/modules/libs/lib`). Its hooks are not protected once it is moved out of `.git/modules/`, even within the working directory. Linux pins it too.
 
-### Branches and tags named hooks or config
+### Branch and tag names in a submodule's repository
 
-The patterns for a submodule's repository match every `hooks`, and without `allowGitConfig` every `config`, below `.git/modules/<name>/`, because which directory there is a repository is not known without looking. A branch or tag named `hooks` or `config` cannot be written in a submodule's repository either.
+The patterns for a submodule's repository match every `hooks`, and without `allowGitConfig` every `config`, below `.git/modules/<name>/`, because which directory there is a repository is not known without looking. So a ref with a `hooks` or `config` part in its name, such as the branch `feature/config` or the tag `config/v1`, cannot be written in a submodule's repository. A `git fetch` there fails when the remote has such a branch, and so does a `git submodule update` that has to fetch one. Linux does not have this limit.

@@ -17,6 +17,7 @@ import {
   rmSync,
   writeFileSync,
   readFileSync,
+  renameSync,
   symlinkSync,
   existsSync,
   statSync,
@@ -859,6 +860,93 @@ describe.if(isSupportedPlatform)(
           }
         },
       )
+
+      describe('after a command has changed what the next one finds', () => {
+        beforeEach(() => {
+          process.chdir(SUPER)
+        })
+
+        /** One command, then what its host does before running the next. */
+        async function runCommand(command: string): Promise<boolean> {
+          const { success } = await runSandboxed(command)
+          cleanupBwrapMountPoints({ force: true })
+          return success
+        }
+
+        it("keeps a repository's hooks blocked with its HEAD moved aside", async () => {
+          const head = '.git/modules/mid/HEAD'
+          try {
+            expect(await runCommand(`mv '${head}' '${head}.aside'`)).toBe(true)
+            const result = await runSandboxed(
+              "echo x > '.git/modules/mid/hooks/pre-commit'",
+            )
+
+            expect(result.success).toBe(false)
+            expect(
+              readFileSync('.git/modules/mid/hooks/pre-commit', 'utf8'),
+            ).toBe(ORIGINAL_CONTENT)
+          } finally {
+            if (existsSync(`${head}.aside`)) renameSync(`${head}.aside`, head)
+          }
+        })
+
+        it('keeps a repository blocked below a directory made to look like one', async () => {
+          // macOS refuses the config, and writes the HEAD.
+          const planted = ['.git/modules/libs/HEAD', '.git/modules/libs/config']
+          try {
+            await runCommand(planted.map(p => `echo x > '${p}'`).join('; '))
+            const result = await runSandboxed(
+              "mkdir -p '.git/modules/libs/lib/hooks'; echo x > '.git/modules/libs/lib/hooks/pre-commit'",
+            )
+
+            expect(result.success).toBe(false)
+            expect(existsSync('.git/modules/libs/lib/hooks/pre-commit')).toBe(
+              false,
+            )
+          } finally {
+            for (const p of planted) rmSync(p, { force: true })
+          }
+        })
+
+        for (const [what, plant] of [
+          [
+            'more directories than are read',
+            (flood: string) => {
+              for (let i = 0; i < 10_000; i++) mkdirSync(join(flood, `${i}`))
+            },
+          ],
+          [
+            'more repositories than are denied one by one',
+            (flood: string) => {
+              for (let i = 0; i < 501; i++) {
+                mkdirSync(join(flood, `${i}`))
+                writeFileSync(join(flood, `${i}`, 'config'), '')
+              }
+            },
+          ],
+        ] as const) {
+          it.if(isLinux)(
+            `denies .git/modules whole when it holds ${what}`,
+            async () => {
+              const written = '.git/modules/mid/written'
+              const write = `echo x > '${written}'`
+              expect(await runCommand(write)).toBe(true)
+              rmSync(written)
+              const flood = join(SUPER, '.git/modules/flood')
+              mkdirSync(flood)
+              try {
+                plant(flood)
+                const result = await runSandboxed(write)
+
+                expect(result.success).toBe(false)
+                expect(existsSync(written)).toBe(false)
+              } finally {
+                rmSync(flood, { recursive: true, force: true })
+              }
+            },
+          )
+        }
+      })
     })
 
     describe('Safe files should still be writable', () => {
