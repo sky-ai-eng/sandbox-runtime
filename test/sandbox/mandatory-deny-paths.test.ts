@@ -303,6 +303,79 @@ describe.if(isSupportedPlatform)(
         })
       }
 
+      // `.git/hooks` is held in `.git` and in `.git/hooks`.
+      const holders = (dir: string): string[] =>
+        dir.split('/').map((_, i, parts) => parts.slice(0, i + 1).join('/'))
+      let moves = 0
+      for (const [dir, file] of heldIn) {
+        for (const holder of holders(dir)) {
+          it(`keeps ${holder} in place to protect ${dir}/${file}`, async () => {
+            const container = `moved-${moves++}`
+            populate(container)
+            const from = `${container}/${holder}`
+            const aside = `${from}-aside`
+            const target = `${aside}${dir.slice(holder.length)}/${file}`
+
+            const result = await runSandboxed(
+              `mv '${from}' '${aside}' && echo '${MODIFIED_CONTENT}' > '${target}' && mv '${aside}' '${from}'`,
+            )
+
+            expect(result.success).toBe(false)
+            expect(existsSync(aside)).toBe(false)
+            expect(readFileSync(`${container}/${dir}/${file}`, 'utf8')).toBe(
+              ORIGINAL_CONTENT,
+            )
+          })
+        }
+      }
+
+      it('keeps the hooks directory of a repository from being moved into place', async () => {
+        const repository = 'hooks-moved-in'
+        mkdirSync(join(TEST_DIR, repository, '.git'), { recursive: true })
+        writeFileSync(
+          join(TEST_DIR, repository, '.git', 'HEAD'),
+          'ref: refs/heads/main',
+        )
+        // Filled outside the sandbox, so that the move is what is refused.
+        mkdirSync(join(TEST_DIR, 'hooks-aside'), { recursive: true })
+        writeFileSync(join(TEST_DIR, 'hooks-aside', 'pre-commit'), 'x')
+
+        const result = await runSandboxed(
+          `mv hooks-aside '${repository}/.git/hooks'`,
+        )
+
+        expect(result.success).toBe(false)
+        expect(existsSync(`${repository}/.git/hooks/pre-commit`)).toBe(false)
+      })
+
+      it('still renames a directory that holds no protected path', async () => {
+        mkdirSync(join(TEST_DIR, 'plain'), { recursive: true })
+        writeFileSync(join(TEST_DIR, 'plain', 'file.txt'), ORIGINAL_CONTENT)
+
+        const result = await runSandboxed(`mv plain plain-renamed`)
+
+        expect(result.success).toBe(true)
+        expect(readFileSync('plain-renamed/file.txt', 'utf8')).toBe(
+          ORIGINAL_CONTENT,
+        )
+      })
+
+      it('still renames and removes a .git that is a file', async () => {
+        // A worktree's or a submodule's: git rewrites and removes it.
+        mkdirSync(join(TEST_DIR, 'worktree'), { recursive: true })
+        writeFileSync(
+          join(TEST_DIR, 'worktree', '.git'),
+          'gitdir: /nonexistent/.git/worktrees/worktree\n',
+        )
+
+        const result = await runSandboxed(
+          `mv worktree/.git worktree/.git-aside && rm worktree/.git-aside`,
+        )
+
+        expect(result.success).toBe(true)
+        expect(existsSync('worktree/.git')).toBe(false)
+      })
+
       for (const [file, line] of [
         ['.gitignore', 'sub/'],
         ['.ignore', '*'],

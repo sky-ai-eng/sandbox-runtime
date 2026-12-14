@@ -23,6 +23,9 @@ import {
   denyGlobRegex,
   escapeRegexLiteral,
   globToRegex,
+  globTokenToRegex,
+  GlobTokenKind,
+  parseGlob,
 } from './glob-pattern.js'
 import { shouldIgnoreViolation } from './sandbox-violation-store.js'
 import { literalReadings, type PathListKind } from './path-entries.js'
@@ -611,6 +614,9 @@ function generateReadDenyUnlinkRules(
     }
   }
 
+  // TODO(SRT-12): the directory levels a glob runs through below its static
+  // prefix are not re-denied, so renaming one inside a write root moves the
+  // denied path out of the pattern (`**/.aws/credentials`: `mv x/.aws x/a`).
   return renderRule('deny', ['file-write-unlink'], filters, logTag)
 }
 
@@ -861,6 +867,69 @@ function moveBlockingFilters(entries: readonly PathEntry[]): Set<string> {
   return filters
 }
 
+/** Tokens that narrow which names a path segment matches. */
+const NAME_TOKENS: ReadonlySet<GlobTokenKind> = new Set([
+  GlobTokenKind.Text,
+  GlobTokenKind.AnyChar,
+  GlobTokenKind.Set,
+])
+
+/**
+ * Move blocks for the directories a deny glob runs through below the
+ * directory that bounds it ({@link entryBaseDir}): at each `/` of the
+ * pattern past that directory, the directories the pattern before the `/`
+ * matches. For `<cwd>/**\/.git/hooks/**` those are every `.git` and every
+ * `.git/hooks` below the cwd. The deny regex matches neither directory
+ * itself, so without these `mv r/.git r/.git-old` moves a repository's hooks
+ * out of the pattern, where they can be written, and back.
+ *
+ * Unlink keeps such a directory in place; create keeps another from being
+ * renamed into its place, and so refuses making one there at all. Both
+ * apply to directories only: a `.git` that is a file (a worktree's, a
+ * submodule's) holds nothing, and git rewrites and removes it.
+ *
+ * The levels a `**` spans, up to the next name it constrains, are left
+ * movable. Their pattern matches every directory beneath the part before
+ * the `**` (for the mandatory denies, every directory in the cwd), so
+ * blocking them would refuse every rename there, and a rename that stays
+ * in that region keeps the path inside the pattern. Moving one of those
+ * directories out of the region and back is not stopped.
+ */
+function globLevelFilters(entry: GlobPathEntry): string[] {
+  const baseDir = entryBaseDir(entry)
+  // The bounding directory is a name on disk, as an anchor is, or the
+  // static prefix of the pattern, which holds no glob syntax.
+  const literal = baseDir === '/' ? '' : baseDir
+  const prefix = `^${escapeRegexLiteral(literal)}`
+  const filters: string[] = []
+  let level = ''
+  let spannedByGlobstar = false
+  for (const token of parseGlob(entry.path.slice(literal.length))) {
+    // An empty level is the bounding directory, which moveBlockingFilters
+    // already pins by name.
+    // TODO(SRT-11): a directory a `**` spans that holds an existing protected
+    // path can be moved out of the region and back; Linux pins it.
+    if (
+      token.kind === GlobTokenKind.Separator &&
+      level !== '' &&
+      !spannedByGlobstar
+    ) {
+      const regex = escapePath(`${prefix}${level}$`)
+      filters.push(`(require-all (regex ${regex}) (vnode-type DIRECTORY))`)
+    }
+    level += globTokenToRegex(token)
+    if (
+      token.kind === GlobTokenKind.Globstar ||
+      token.kind === GlobTokenKind.GlobstarSlash
+    ) {
+      spannedByGlobstar = true
+    } else if (NAME_TOKENS.has(token.kind)) {
+      spannedByGlobstar = false
+    }
+  }
+  return filters
+}
+
 /**
  * Generate filesystem read rules for sandbox profile
  *
@@ -1030,8 +1099,13 @@ function generateWriteRules(
   // Block file movement to prevent bypass via mv/rename. A grouped path
   // contributes its regex, the pin for its parent directory, and the
   // literals for the group directory and its ancestors — the same set a
-  // per-path filter would add.
+  // per-path filter would add. A glob also pins the directories it runs
+  // through below the one that bounds it.
   const moveFilters = moveBlockingFilters(ungrouped)
+  for (const entry of ungrouped) {
+    if (!entry.glob) continue
+    for (const filter of globLevelFilters(entry)) moveFilters.add(filter)
+  }
   for (const [index, { deny, pins }] of groupFilters.entries()) {
     for (const filter of [...deny, ...pins]) moveFilters.add(filter)
     const { dir } = groups[index]

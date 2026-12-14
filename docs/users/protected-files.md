@@ -85,3 +85,14 @@ Set the depth with `mandatoryDenySearchDepth`:
 - Range: `1` to `10`.
 - Higher values protect more and are slower.
 - Files in the current working directory (depth 0) are always protected, whatever this setting says.
+
+## macOS
+
+### Directories kept in place
+
+Below the working directory, every `.git`, `.git/hooks`, `.claude`, `.claude/commands`, `.claude/agents`, `.vscode`, and `.idea` directory is kept in place: it cannot be renamed, removed, or created from inside the sandbox, and no directory can be renamed into its place. A command therefore cannot move a repository's `.git` aside, write a hook, and move it back.
+
+- `mv`, `rmdir`, or `mkdir` of such a directory fails with `EPERM` ("Operation not permitted"). `git init` and `git clone` into a directory below the working directory fail for the same reason.
+- This holds whether or not the directory holds anything protected. A `git checkout` or `git worktree add` that has to make `pkg/.claude/` fails, and `rm -rf pkg` leaves `pkg/.claude/` behind.
+- In a subdirectory, a `.git` that is a file (a worktree's or a submodule's) can be written, renamed, and removed.
+- Any other directory can be renamed, including one that holds a nested repository. A command can move such a directory to another allowed write path outside the working directory, where its hooks are not protected, and move it back. On Linux that directory is pinned (see [Pinned directories](#pinned-directories)).
