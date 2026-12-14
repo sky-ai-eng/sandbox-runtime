@@ -1,30 +1,86 @@
 import * as fs from 'fs'
+import type { ZodIssue } from 'zod/v3'
 import {
   SandboxRuntimeConfigSchema,
   type SandboxRuntimeConfig,
 } from '../sandbox/sandbox-config.js'
 
 /**
+ * A key path as a reader would write it: `network.allowedDomains.0`. A key
+ * that is not a plain identifier is JSON-quoted, so a key spelled
+ * `"network.allowedDomains"` is not mistaken for the nested one, and an empty
+ * key or one holding control characters is visible.
+ */
+function renderPath(path: (string | number)[]): string {
+  if (path.length === 0) return '(root)'
+  return path
+    .map(segment =>
+      typeof segment === 'number' || /^[A-Za-z_$][\w$]*$/.test(segment)
+        ? String(segment)
+        : JSON.stringify(segment),
+    )
+    .join('.')
+}
+
+/**
+ * One entry per failing field, and one per unknown key at the key's own
+ * path, so a misspelled key is named where it was written. With
+ * `messages: false` a field is named without the validator's message, which
+ * can quote the value it refused.
+ */
+function describeIssues(
+  issues: readonly ZodIssue[],
+  { messages }: { messages: boolean },
+): string {
+  return issues
+    .flatMap(issue =>
+      issue.code === 'unrecognized_keys'
+        ? issue.keys.map(
+            key => `${renderPath([...issue.path, key])}: unknown key`,
+          )
+        : [
+            messages
+              ? `${renderPath(issue.path)}: ${issue.message}`
+              : `${renderPath(issue.path)}: invalid`,
+          ],
+    )
+    .join('; ')
+}
+
+/**
+ * What one control-fd line yields. `reason` names key paths only, never the
+ * line's values, because it is printed to the terminal.
+ */
+export type ConfigLineResult =
+  | { kind: 'ok'; config: SandboxRuntimeConfig }
+  | { kind: 'empty' }
+  | { kind: 'invalid'; reason: string }
+
+/**
  * Parse and validate sandbox configuration from a string
  * Used for parsing config from control fd (JSON lines protocol)
  */
-export function loadConfigFromString(
-  content: string,
-): SandboxRuntimeConfig | null {
+export function loadConfigFromString(content: string): ConfigLineResult {
   if (!content.trim()) {
-    return null
+    return { kind: 'empty' }
   }
 
+  let parsed: unknown
   try {
-    const parsed = JSON.parse(content)
-    const result = SandboxRuntimeConfigSchema.safeParse(parsed)
-    if (!result.success) {
-      return null
-    }
-    return result.data
+    parsed = JSON.parse(content)
   } catch {
-    return null
+    // The parser's message quotes the input.
+    return { kind: 'invalid', reason: 'not valid JSON' }
   }
+
+  const result = SandboxRuntimeConfigSchema.safeParse(parsed)
+  if (!result.success) {
+    return {
+      kind: 'invalid',
+      reason: describeIssues(result.error.issues, { messages: false }),
+    }
+  }
+  return { kind: 'ok', config: result.data }
 }
 
 /**
@@ -77,9 +133,7 @@ export function loadConfig(filePath: string): LoadConfigResult {
 
   const result = SandboxRuntimeConfigSchema.safeParse(parsed)
   if (!result.success) {
-    const issues = result.error.issues
-      .map(issue => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-      .join('; ')
+    const issues = describeIssues(result.error.issues, { messages: true })
     return {
       kind: 'invalid',
       reason: `${filePath} does not hold a valid config — ${issues}`,

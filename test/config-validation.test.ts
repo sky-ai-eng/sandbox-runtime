@@ -2411,4 +2411,120 @@ describe('Config Validation', () => {
       expect(parse({ backend: 'auto' }).success).toBe(false)
     })
   })
+
+  // A key the schema does not know is a policy the author wrote and the
+  // runtime would not apply, so it fails validation instead of being dropped.
+  describe('unknown keys', () => {
+    const base = () => ({
+      network: { allowedDomains: [], deniedDomains: [] },
+      filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+    })
+
+    const unknownKeyIssues = (config: unknown) => {
+      const r = SandboxRuntimeConfigSchema.safeParse(config)
+      expect(r.success).toBe(false)
+      return (r.error?.issues ?? [])
+        .filter(i => i.code === 'unrecognized_keys')
+        .map(i => ({ path: i.path, keys: 'keys' in i ? i.keys : [] }))
+    }
+
+    test('are rejected at the top level, naming the key', () => {
+      expect(
+        unknownKeyIssues({ ...base(), mandatoryDenySearchDepht: 6 }),
+      ).toEqual([{ path: [], keys: ['mandatoryDenySearchDepht'] }])
+    })
+
+    test('are rejected in network, naming the key and its path', () => {
+      const config = base()
+      expect(
+        unknownKeyIssues({
+          ...config,
+          network: { ...config.network, allowedDomain: ['example.com'] },
+        }),
+      ).toEqual([{ path: ['network'], keys: ['allowedDomain'] }])
+    })
+
+    test('are rejected in filesystem, naming the key and its path', () => {
+      const config = base()
+      expect(
+        unknownKeyIssues({
+          ...config,
+          filesystem: { ...config.filesystem, denyReads: ['~/.ssh'] },
+        }),
+      ).toEqual([{ path: ['filesystem'], keys: ['denyReads'] }])
+    })
+
+    test('are each reported when there are several', () => {
+      const config = base()
+      expect(
+        unknownKeyIssues({
+          ...config,
+          network: { ...config.network, allowedDomain: [] },
+          filesystem: { ...config.filesystem, denyReads: [] },
+          extra: true,
+        }),
+      ).toEqual([
+        { path: ['network'], keys: ['allowedDomain'] },
+        { path: ['filesystem'], keys: ['denyReads'] },
+        { path: [], keys: ['extra'] },
+      ])
+    })
+
+    // Dropped, a misspelled injectHosts would leave the entry on its default,
+    // every allowed domain, and the real value would go to all of them.
+    test('are rejected in a credential entry, so a misspelled injectHosts cannot widen where the credential goes', () => {
+      const config = base()
+      expect(
+        unknownKeyIssues({
+          ...config,
+          network: { ...config.network, allowedDomains: ['api.example.com'] },
+          credentials: {
+            envVars: [
+              {
+                name: 'API_TOKEN',
+                mode: 'deny',
+                injectHost: ['api.example.com'],
+              },
+            ],
+            files: [{ path: '~/.aws/credentials', mode: 'deny', extrct: 'x' }],
+          },
+        }),
+      ).toEqual([
+        { path: ['credentials', 'files', 0], keys: ['extrct'] },
+        { path: ['credentials', 'envVars', 0], keys: ['injectHost'] },
+      ])
+    })
+
+    test.each([
+      ['tlsTerminate', { maxTunnel: 4 }, 'maxTunnel'],
+      ['parentProxy', { noproxy: 'localhost' }, 'noproxy'],
+      [
+        'mitmProxy',
+        { socketPath: '/tmp/mitm.sock', domains: ['a.example.com'], port: 1 },
+        'port',
+      ],
+    ])('are rejected in network.%s', (block, value, key) => {
+      const config = base()
+      expect(
+        unknownKeyIssues({
+          ...config,
+          network: { ...config.network, [block]: value },
+        }),
+      ).toEqual([{ path: ['network', block], keys: [key] }])
+    })
+
+    test.each([
+      ['seccomp', { aplyPath: '/opt/vetted/apply-seccomp' }, 'aplyPath'],
+      ['ripgrep', { command: 'rg', comand: 'rg-custom' }, 'comand'],
+      [
+        'git',
+        { safeDirectories: [], safeDirectory: ['/srv/repo'] },
+        'safeDirectory',
+      ],
+    ])('are rejected in %s', (block, value, key) => {
+      expect(unknownKeyIssues({ ...base(), [block]: value })).toEqual([
+        { path: [block], keys: [key] },
+      ])
+    })
+  })
 })

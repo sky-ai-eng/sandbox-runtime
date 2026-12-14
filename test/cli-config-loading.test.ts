@@ -65,6 +65,24 @@ describe('loadConfig', () => {
     )
   })
 
+  it('should report invalid and name each unknown key at its own path', () => {
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        network: { allowedDomains: [], deniedDomains: [], allowedDomain: [] },
+        filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+        mandatoryDenySearchDepht: 6,
+      }),
+    )
+
+    const result = loadConfig(configPath)
+
+    expect(result.kind).toBe('invalid')
+    const reason = result.kind === 'invalid' ? result.reason : ''
+    expect(reason).toContain('network.allowedDomain: unknown key')
+    expect(reason).toContain('mandatoryDenySearchDepht: unknown key')
+  })
+
   it('should return valid config for valid file', () => {
     const validConfig = {
       network: { allowedDomains: ['example.com'], deniedDomains: [] },
@@ -82,25 +100,67 @@ describe('loadConfig', () => {
 })
 
 describe('loadConfigFromString', () => {
-  it('should return null for empty string', () => {
-    const result = loadConfigFromString('')
-    expect(result).toBeNull()
+  it('should report empty for an empty string', () => {
+    expect(loadConfigFromString('')).toEqual({ kind: 'empty' })
   })
 
-  it('should return null for whitespace-only string', () => {
-    const result = loadConfigFromString('   \n\t  ')
-    expect(result).toBeNull()
+  it('should report empty for a whitespace-only string', () => {
+    expect(loadConfigFromString('   \n\t  ')).toEqual({ kind: 'empty' })
   })
 
-  it('should return null for invalid JSON', () => {
-    const result = loadConfigFromString('{ invalid json }')
-    expect(result).toBeNull()
+  // The reason is printed to the terminal, and the JSON parser's own
+  // message quotes the input.
+  it('should report invalid JSON without quoting the line', () => {
+    expect(loadConfigFromString('{ "secret-ish": nope }')).toEqual({
+      kind: 'invalid',
+      reason: 'not valid JSON',
+    })
   })
 
-  it('should return null for valid JSON with invalid schema', () => {
-    // Valid JSON but missing required fields
-    const result = loadConfigFromString(JSON.stringify({ network: {} }))
-    expect(result).toBeNull()
+  it('should name the failing fields without their values', () => {
+    const result = loadConfigFromString(
+      JSON.stringify({
+        network: { allowedDomains: [], deniedDomains: [] },
+        filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+        credentials: { envVars: [{ name: 'TOKEN', mode: 'leak-it' }] },
+      }),
+    )
+    expect(result).toEqual({
+      kind: 'invalid',
+      reason: 'credentials.envVars.0.mode: invalid',
+    })
+  })
+
+  // A control-fd line with a key this release does not know is dropped like
+  // any other invalid line, and the previous config stays in force.
+  it('should name each unknown key at its own path', () => {
+    const result = loadConfigFromString(
+      JSON.stringify({
+        network: { allowedDomains: [], deniedDomains: [], allowedDomain: [] },
+        filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+        mandatoryDenySearchDepht: 6,
+      }),
+    )
+    expect(result).toEqual({
+      kind: 'invalid',
+      reason:
+        'network.allowedDomain: unknown key; mandatoryDenySearchDepht: unknown key',
+    })
+  })
+
+  it('should quote an unknown key that is not a plain name', () => {
+    const result = loadConfigFromString(
+      JSON.stringify({
+        network: { allowedDomains: [], deniedDomains: [] },
+        filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+        'network.allowedDomains': [],
+        '': 1,
+      }),
+    )
+    expect(result).toEqual({
+      kind: 'invalid',
+      reason: '"network.allowedDomains": unknown key; "": unknown key',
+    })
   })
 
   it('should return valid config for valid JSON', () => {
@@ -110,7 +170,9 @@ describe('loadConfigFromString', () => {
     }
     const result = loadConfigFromString(JSON.stringify(validConfig))
 
-    expect(result).not.toBeNull()
-    expect(result?.network.allowedDomains).toContain('example.com')
+    expect(result.kind).toBe('ok')
+    expect(
+      result.kind === 'ok' && result.config.network.allowedDomains,
+    ).toContain('example.com')
   })
 })
