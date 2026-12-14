@@ -1819,10 +1819,10 @@ describe.if(isLinux)('Linux sandbox — denyWrite ancestor pinning', () => {
   )
 
   it('does not pin above a nested repo deeper than the mandatory-deny scan depth', async () => {
-    // a/b/c/.git/config sits at depth 5 (ripgrep's --max-depth counts the
-    // file itself); the default scan depth of 3 never finds it, so there is
-    // no deny bind there and nothing to pin. Raising the depth finds it and
-    // pins the whole chain.
+    // a/b/c is the fourth level of directories, the working directory being
+    // the first; the default scan reads three and never finds its .git, so
+    // there is no deny bind there and nothing to pin. Raising the depth finds
+    // it and pins the whole chain.
     mkTree(PROJECT, {
       a: { b: { c: { '.git': { hooks: {}, config: '[core]\n' } } } },
     })

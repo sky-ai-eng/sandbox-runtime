@@ -116,12 +116,14 @@ function ruleOf(profile: string, head: string): string {
 function macProfile(
   readConfig: { denyOnly: string[]; allowWithinDeny?: string[] } | undefined,
   writeConfig: { allowOnly: string[]; denyWithinAllow: string[] } | undefined,
+  mandatoryDenySearchDepth?: number,
 ): string {
   return wrapCommandWithSandboxMacOS({
     command: 'true',
     needsNetworkRestriction: false,
     readConfig,
     writeConfig,
+    mandatoryDenySearchDepth,
   })
 }
 
@@ -1734,6 +1736,10 @@ describe.if(!isWindows)(
       const wrapped = macProfile(
         { denyOnly: lists.denyRead, allowWithinDeny: lists.allowRead },
         { allowOnly: lists.allowWrite, denyWithinAllow: lists.denyWrite },
+        // The working directory is the root here, and what exists below it
+        // differs from host to host. At a depth of 1 only the root is read,
+        // whose protected names are denied whether they exist or not.
+        1,
       )
       expect(fileRulesOf(wrapped)).toBe(EXPECTED_MACOS_FILE_RULES)
     })
@@ -1806,37 +1812,20 @@ const EXPECTED_MACOS_FILE_RULES = String.raw`; File read
   (regex "^/srt-literal-path-entries/proj/locked/.*(/.*)?$")
   (regex "^/srt-literal-path-entries/proj/[^/]\\.lock(/.*)?$")
   (subpath "/.gitconfig")
-  (regex "^/(.*/)?\\.gitconfig(/.*)?$")
   (subpath "/.gitmodules")
-  (regex "^/(.*/)?\\.gitmodules(/.*)?$")
   (subpath "/.bashrc")
-  (regex "^/(.*/)?\\.bashrc(/.*)?$")
   (subpath "/.bash_profile")
-  (regex "^/(.*/)?\\.bash_profile(/.*)?$")
   (subpath "/.zshrc")
-  (regex "^/(.*/)?\\.zshrc(/.*)?$")
   (subpath "/.zprofile")
-  (regex "^/(.*/)?\\.zprofile(/.*)?$")
   (subpath "/.profile")
-  (regex "^/(.*/)?\\.profile(/.*)?$")
   (subpath "/.ripgreprc")
-  (regex "^/(.*/)?\\.ripgreprc(/.*)?$")
   (subpath "/.mcp.json")
-  (regex "^/(.*/)?\\.mcp\\.json(/.*)?$")
   (subpath "/.vscode")
-  (regex "^/(.*/)?\\.vscode/.*(/.*)?$")
   (subpath "/.idea")
-  (regex "^/(.*/)?\\.idea/.*(/.*)?$")
   (subpath "/.claude/commands")
-  (regex "^/(.*/)?\\.claude/commands/.*(/.*)?$")
   (subpath "/.claude/agents")
-  (regex "^/(.*/)?\\.claude/agents/.*(/.*)?$")
   (subpath "/.git/hooks")
-  (regex "^/(.*/)?\\.git/hooks/.*(/.*)?$")
-  (regex "^/(.*/)?\\.git/modules/[^/]*/(.*/)?hooks(/.*)?$")
   (subpath "/.git/config")
-  (regex "^/(.*/)?\\.git/config(/.*)?$")
-  (regex "^/(.*/)?\\.git/modules/[^/]*/(.*/)?config(/.*)?$")
   (with message "<tag>"))
 (deny file-write-unlink file-write-create
   (subpath "/srt-literal-path-entries/proj/.git")
@@ -1847,48 +1836,22 @@ const EXPECTED_MACOS_FILE_RULES = String.raw`; File read
   (literal "/srt-literal-path-entries/proj/locked")
   (regex "^/srt-literal-path-entries/proj/[^/]\\.lock(/.*)?$")
   (subpath "/.gitconfig")
-  (regex "^/(.*/)?\\.gitconfig(/.*)?$")
   (subpath "/.gitmodules")
-  (regex "^/(.*/)?\\.gitmodules(/.*)?$")
   (subpath "/.bashrc")
-  (regex "^/(.*/)?\\.bashrc(/.*)?$")
   (subpath "/.bash_profile")
-  (regex "^/(.*/)?\\.bash_profile(/.*)?$")
   (subpath "/.zshrc")
-  (regex "^/(.*/)?\\.zshrc(/.*)?$")
   (subpath "/.zprofile")
-  (regex "^/(.*/)?\\.zprofile(/.*)?$")
   (subpath "/.profile")
-  (regex "^/(.*/)?\\.profile(/.*)?$")
   (subpath "/.ripgreprc")
-  (regex "^/(.*/)?\\.ripgreprc(/.*)?$")
   (subpath "/.mcp.json")
-  (regex "^/(.*/)?\\.mcp\\.json(/.*)?$")
   (subpath "/.vscode")
-  (regex "^/(.*/)?\\.vscode/.*(/.*)?$")
   (subpath "/.idea")
-  (regex "^/(.*/)?\\.idea/.*(/.*)?$")
   (subpath "/.claude/commands")
   (literal "/.claude")
-  (regex "^/(.*/)?\\.claude/commands/.*(/.*)?$")
   (subpath "/.claude/agents")
-  (regex "^/(.*/)?\\.claude/agents/.*(/.*)?$")
   (subpath "/.git/hooks")
   (literal "/.git")
-  (regex "^/(.*/)?\\.git/hooks/.*(/.*)?$")
-  (regex "^/(.*/)?\\.git/modules/[^/]*/(.*/)?hooks(/.*)?$")
   (subpath "/.git/config")
-  (regex "^/(.*/)?\\.git/config(/.*)?$")
-  (regex "^/(.*/)?\\.git/modules/[^/]*/(.*/)?config(/.*)?$")
-  (require-all (regex "^/(.*/)?\\.vscode$") (vnode-type DIRECTORY))
-  (require-all (regex "^/(.*/)?\\.idea$") (vnode-type DIRECTORY))
-  (require-all (regex "^/(.*/)?\\.claude$") (vnode-type DIRECTORY))
-  (require-all (regex "^/(.*/)?\\.claude/commands$") (vnode-type DIRECTORY))
-  (require-all (regex "^/(.*/)?\\.claude/agents$") (vnode-type DIRECTORY))
-  (require-all (regex "^/(.*/)?\\.git$") (vnode-type DIRECTORY))
-  (require-all (regex "^/(.*/)?\\.git/hooks$") (vnode-type DIRECTORY))
-  (require-all (regex "^/(.*/)?\\.git/modules$") (vnode-type DIRECTORY))
-  (require-all (regex "^/(.*/)?\\.git/modules/[^/]*$") (vnode-type DIRECTORY))
   (with message "<tag>"))
 
 ; File read: keep read-denied paths inside write roots in place

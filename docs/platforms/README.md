@@ -2,8 +2,8 @@
 
 | Platform                             | Mechanism                                             | Needs                                 |
 | ------------------------------------ | ----------------------------------------------------- | ------------------------------------- |
-| [Linux](linux.md)                    | bubblewrap, with a seccomp filter                     | `bubblewrap`, `socat`, `ripgrep`      |
-| [macOS](macos.md)                    | `sandbox-exec` with a generated Seatbelt profile      | `ripgrep`                             |
+| [Linux](linux.md)                    | bubblewrap, with a seccomp filter                     | `bubblewrap`, `socat`                 |
+| [macOS](macos.md)                    | `sandbox-exec` with a generated Seatbelt profile      | nothing                               |
 | [Windows](windows/README.md) (alpha) | a dedicated local account, WFP filters, and file ACLs | a one-time elevated `windows-install` |
 
 Windows pages:

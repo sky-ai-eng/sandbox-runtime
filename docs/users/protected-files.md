@@ -4,6 +4,8 @@ Some sensitive files and directories are always blocked from writes, even inside
 
 These protections, and the options below that lift them, apply on macOS and Linux. The Windows backend does not apply them.
 
+In the working directory itself, each of these names is protected whether or not it exists. On Linux that holds for `.git/hooks` and `.git/config` once the working directory has a `.git`. Below the working directory, the sandbox protects the ones that exist when it wraps a command. See [Below the working directory](#below-the-working-directory).
+
 ## Files
 
 - Shell config files: `.bashrc`, `.bash_profile`, `.zshrc`, `.zprofile`, `.profile`
@@ -37,7 +39,7 @@ A library caller can also set them for one command, in the `filesystem` object o
 
 A repository's config names programs git runs. `core.hooksPath` points git at hooks in any directory, and `core.fsmonitor` names a program that a plain `git status` runs. A `git status` in the superproject runs the one in each submodule's config too. With `allowGitConfig`, the protection of the hooks therefore does not keep a command from having git run a program of its choosing outside the sandbox. Set it only where nothing outside the sandbox runs git on what the command wrote.
 
-Git writes `.gitmodules` when it checks out a repository that has submodules, and `git submodule add` writes it too. Without the option on macOS, a sandboxed `git clone` of such a repository fails at checkout. So does `git submodule update --recursive` for a submodule that has submodules of its own.
+Git writes `.gitmodules` when it checks out a commit that has submodules, and `git submodule add` writes it too. Without the option, both fail in the working directory's repository, and in a repository below it that already has a `.gitmodules`. A `git clone` into a new folder below the working directory can write the one it checks out.
 
 Set `allowGitmodules` only where nothing outside the sandbox runs git on what the command wrote. A `.gitmodules` names the URLs that `git submodule update` fetches from.
 
@@ -48,9 +50,72 @@ Many repositories track files in `.vscode/` and `.idea/`, such as shared code st
 
 Set `allowIdeDirectories` only where nobody opens the sandbox's working directory in an IDE, or where changes to these folders are reviewed before anyone does. Files such as `.vscode/tasks.json` can run commands when the folder is opened. The protection covers the working tree only: a sandboxed command can already commit any content for these folders through git's object store.
 
+## Below the working directory
+
+When the sandbox wraps a command, it reads the working directory and the folders below it, and protects what it finds there:
+
+- Each protected file (`a/.bashrc`) and each protected directory (`a/.vscode/`, `a/.claude/commands/`).
+- The `hooks` and `config` of each git repository, meaning each `.git` that is a directory. They are protected before they exist, so a repository with no `hooks` directory cannot be given one.
+- The `hooks` and `config` of each submodule's repository in that repository's `.git/modules/`, at any depth. A directory there is taken for a repository when it holds a `config` file.
+- Each directory between a path it found and the allowed write root. Those directories are kept in place: a command cannot rename or remove them. So a command cannot move a nested repository to another writable folder such as `/tmp/claude`, write a hook there, and move it back.
+
+Linux and macOS find the same paths by the same rules. They differ in how many levels they read by default (see [Search depth](#search-depth)) and in what they do when there is too much to protect.
+
+The scan follows these rules:
+
+- It follows no symlinks.
+- It does not read `node_modules` folders.
+- Ignore files (`.gitignore`, `.ignore`) hide nothing from it.
+- Names match without regard to case, so `.GIT` is a repository too.
+- A folder of your own that it cannot read is write-protected whole.
+- A `.git/modules/` that holds more than 500 repositories, or more than 10,000 directories, is write-protected whole. Every submodule's repository in it is then read-only while a command runs, so a `git commit` or `git fetch` in a submodule fails.
+
+### What this does not protect
+
+Below the working directory, only what exists when the command is wrapped is protected. This has consequences you should know before you rely on it:
+
+- **A command can make a repository and write a hook in it in the same command.** `git clone`, `git init`, `git submodule add`, and anything that makes a new `.vscode/` or `.claude/commands/` in a subfolder all work, and what they make is not protected until the next command is wrapped. That command finds it and protects it.
+- **One long-lived process is protected only for what existed when it started.** If you wrap a shell or an agent once and let it run, nothing it creates below the working directory is protected for as long as it runs.
+- **Deeper paths are not protected.** A repository further down than the search depth can have a hook written in it.
+- **Paths inside `node_modules` are not protected.**
+- **A symlink at a protected name is not protected**, and neither is the repository that a `.git` file below the working directory points to (a worktree's, or a submodule's outside `.git/modules/`).
+
+The working directory itself has none of these limits. Its shell files, `.vscode/`, and the other names above are protected whether or not they exist. On macOS it cannot be turned into a repository by a sandboxed `git init`. On Linux it can, and the next command protects the new repository's hooks and config.
+
+Earlier versions on macOS protected these names by pattern at any depth, whether or not they existed. That is why `git clone` and `git init` failed below the working directory there. macOS now makes the same trade Linux always has: new repositories work, and protection below the working directory covers what the scan finds. If you need the old coverage for a deep tree, raise the search depth.
+
+### Search depth
+
+`mandatoryDenySearchDepth` says how many levels of folders the scan reads. The working directory is the first level. A protected name is found when it lies directly in a folder that was read.
+
+| Setting | Reads                           | Finds a repository at      |
+| ------- | ------------------------------- | -------------------------- |
+| `1`     | the working directory           | the working directory only |
+| `3`     | two levels of folders below it  | `a/.git`, `a/b/.git`       |
+| `5`     | four levels of folders below it | down to `a/b/c/d/.git`     |
+
+- Default: `3` on Linux, `5` on macOS. Linux reads less because every path it finds costs bubblewrap mounts.
+- Range: `1` to `10`.
+- Higher values protect more. They make every wrap slower, because the scan runs each time a command is wrapped.
+
+```json
+{
+  "mandatoryDenySearchDepth": 5,
+  "filesystem": {
+    "allowWrite": ["."]
+  }
+}
+```
+
+The scan runs inside the sandbox runtime. It does not need `ripgrep`, and the `ripgrep` setting is ignored.
+
 ## Linux
 
-A protected path that does not exist yet is blocked as well. bubblewrap covers it with a read-only `/dev/null`, or mounts an empty read-only directory at the first missing intermediate component. `cleanupAfterCommand()` removes those host mount points. While a command runs, its mount points are on the host, so a command running beside it in the same directory finds an empty file or directory there. A command that lifts the protection for itself, such as one with a per-call `allowIdeDirectories: true`, cannot create `.vscode/` while another command that keeps it runs. `mkdir` fails with `File exists`, and git reports `untracked working tree files would be overwritten`. See [Write denies on paths that do not exist yet](../platforms/linux.md#write-denies-on-paths-that-do-not-exist-yet). macOS uses glob patterns, which cover existing and new files alike.
+A protected path that does not exist yet is blocked as well. bubblewrap covers it with a read-only `/dev/null`, or mounts an empty read-only directory at the first missing intermediate component. `cleanupAfterCommand()` removes those host mount points. While a command runs, its mount points are on the host, so a command running beside it in the same directory finds an empty file or directory there. A command that lifts the protection for itself, such as one with a per-call `allowIdeDirectories: true`, cannot create `.vscode/` while another command that keeps it runs. `mkdir` fails with `File exists`, and git reports `untracked working tree files would be overwritten`. See [Write denies on paths that do not exist yet](../platforms/linux.md#write-denies-on-paths-that-do-not-exist-yet).
+
+This applies to the names in the working directory, and to the `hooks` and `config` of each repository the scan finds. A repository with no `hooks` directory has an empty file in its place while a command runs. This stops `git init` from being run again there and a hook from being installed.
+
+The scan stops after ten seconds. It reads level by level, so what it has not read by then is the deepest part of the tree, and that part is not protected for the command. Past bubblewrap's argument limit the wrap fails instead. See [Large profiles](../platforms/linux.md#large-profiles).
 
 ### Pinned directories
 
@@ -66,46 +131,26 @@ The pins stop below the top-level directories, which are bound writable. A top-l
 
 The same pins and the same `EXDEV` boundary apply to a wrap with no write restrictions at all: `filesystem.disabled` with credential masks still in force, or a library caller passing no write config while a `denyRead` entry or a mask still seeds a pin.
 
-### Search depth
-
-On Linux, the sandbox uses `ripgrep` to scan for dangerous files in subdirectories of allowed write paths. By default it searches 3 levels deep. A dangerous file is found down to `a/b/.bashrc`. A dangerous directory, or the hooks and config of a repository, is found one level higher (`a/.vscode`, `a/.claude/commands`, `a/.git/hooks`).
-
-- Ignore files (`.gitignore`, `.ignore`) do not hide anything from the scan.
-- A directory of the user's own that the scan cannot read is denied whole.
-- A dangerous directory other than a repository's hooks is seen only if it holds a file directly. Below the working directory, one that is empty or does not exist yet can be filled.
-- A repository with no `hooks` directory has an empty file in its place while a command runs. This stops `git init` from being run again there and a hook from being installed.
-- The repositories of the submodules of each repository found, in its `.git/modules/`, are found at any depth. A directory there is taken for one when it holds a `config` file. Like the rest of the scan, this looks at what is there when the command starts, so a submodule the command clones is not protected until the next command.
-- A `.git/modules/` that holds more than 500 repositories, or more than 10,000 directories, is denied whole instead. Every submodule's repository in it is then read-only while a command runs, so a `git commit` or `git fetch` in a submodule fails.
-
-Set the depth with `mandatoryDenySearchDepth`:
-
-```json
-{
-  "mandatoryDenySearchDepth": 5,
-  "filesystem": {
-    "allowWrite": ["."]
-  }
-}
-```
-
-- Default: `3`.
-- Range: `1` to `10`.
-- Higher values protect more and are slower.
-- Files in the current working directory (depth 0) are always protected, whatever this setting says.
-
 ## macOS
 
-### Directories kept in place
+Each path the scan finds is written into the Seatbelt profile by name. A write to one fails with `EPERM` ("Operation not permitted"), and so does `mv` or `rmdir` of a folder that is kept in place.
 
-Below the working directory, every `.git`, `.git/hooks`, `.git/modules`, `.claude`, `.claude/commands`, `.claude/agents`, `.vscode`, and `.idea` directory is kept in place, and so is every directory directly in a `.git/modules`: it cannot be renamed, removed, or created from inside the sandbox, and no directory can be renamed into its place. A command therefore cannot move a repository's `.git` aside, write a hook, and move it back.
+- Files and folders inside a folder that is kept in place can be made, renamed, and removed as before.
+- A folder that holds no protected path can be renamed, moved out of the working directory, and moved back.
+- In a subfolder, a `.git` that is a file (a worktree's or a submodule's) can be written, renamed, and removed.
 
-- `mv`, `rmdir`, or `mkdir` of such a directory fails with `EPERM` ("Operation not permitted"). `git init` and `git clone` into a directory below the working directory fail for the same reason.
-- `git submodule add`, `git submodule absorbgitdirs`, and a `git submodule update` that has to clone a submodule fail, in the working directory's repository too, because git makes the submodule's repository in `.git/modules/`.
-- This holds whether or not the directory holds anything protected. A `git checkout` or `git worktree add` that has to make `pkg/.claude/` fails, and `rm -rf pkg` leaves `pkg/.claude/` behind.
-- In a subdirectory, a `.git` that is a file (a worktree's or a submodule's) can be written, renamed, and removed.
-- Any other directory can be renamed, including one that holds a nested repository. A command can move such a directory to another allowed write path outside the working directory, where its hooks are not protected, and move it back. On Linux that directory is pinned (see [Pinned directories](#pinned-directories)).
-- The same holds for a submodule's repository deeper in `.git/modules/`: a submodule's own submodule (`.git/modules/a/modules/b`), or one whose name holds a slash (`.git/modules/libs/lib`). Its hooks are not protected once it is moved out of `.git/modules/`, even within the working directory. Linux pins it too.
+### Where there is too much to name
 
-### Branch and tag names in a submodule's repository
+`sandbox-exec` starts more slowly the more rules a profile has, and the scan blocks the caller while it reads. So both have a limit. Past either one, the sandbox protects by pattern for that command instead, and logs a warning that says so:
 
-The patterns for a submodule's repository match every `hooks`, and without `allowGitConfig` every `config`, below `.git/modules/<name>/`, because which directory there is a repository is not known without looking. So a ref with a `hooks` or `config` part in its name, such as the branch `feature/config` or the tag `config/v1`, cannot be written in a submodule's repository. A `git fetch` there fails when the remote has such a branch, and so does a `git submodule update` that has to fetch one. Linux does not have this limit.
+- The scan reads at most 3,000 folders.
+- The paths it finds may take at most 600 profile rules. Repositories that sit side by side in one folder share rules, so 1,000 of them in one workspace folder fit. Repositories that each sit alone in their own folder take about seven rules each, so about 85 of them reach the limit.
+
+By pattern, every protected name below the working directory is blocked at any depth, whether or not it exists. That costs what the names above gain:
+
+- `git clone` and `git init` into a subfolder fail, and so do `git submodule add`, `git submodule absorbgitdirs`, and a `git submodule update` that has to clone.
+- No `.git`, `.vscode`, `.idea`, `.claude/commands`, or `.claude/agents` directory can be made, renamed, or removed below the working directory. A `git checkout` that has to make `pkg/.claude/` fails.
+- Every folder at the levels the scan would have read is kept in place, whatever it holds, and so is every folder below a `.git/modules`. So `mv src/a src/b` fails, and `rm -rf build` removes the files and leaves the folders. Folders can still be made there, and files are not affected.
+- In a submodule's repository, a ref with a `hooks` or `config` part in its name, such as the branch `feature/config`, cannot be written. A `git fetch` there fails when the remote has such a branch.
+
+To get back to protection by name, run from a folder with fewer folders below it, or lower `mandatoryDenySearchDepth`. A lower depth reads less and leaves deeper repositories unprotected.

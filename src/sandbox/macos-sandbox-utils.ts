@@ -18,6 +18,9 @@ import {
   pathSpellings,
   getDangerousFiles,
   getDangerousDirectories,
+  scanMandatoryDenyPathsSync,
+  MACOS_DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
+  type MandatoryDenyScan,
 } from './sandbox-utils.js'
 import {
   denyGlobRegex,
@@ -85,6 +88,12 @@ export interface MacOSSandboxParams {
   allowGitmodules?: boolean
   allowIdeDirectories?: boolean
   /**
+   * How many levels of directories are read for the protected paths that
+   * exist below the working directory; see {@link scanMandatoryDenyPaths}.
+   * Default: 5.
+   */
+  mandatoryDenySearchDepth?: number
+  /**
    * Directories to emit as `safe.directory` via `GIT_CONFIG_*` env
    * vars — see {@link buildPosixGitSafeDirEnv}.
    */
@@ -95,15 +104,14 @@ export interface MacOSSandboxParams {
 }
 
 /**
- * The mandatory write denies (no filesystem scanning). Each name appears
- * twice: once as the path in the cwd, and once as a pattern for the same
- * name anywhere beneath it, which macOS matches via a regex.
+ * The mandatory write denies for the working directory itself: each
+ * dangerous name directly in it, there or not, so that the working directory
+ * cannot be made a repository, or given an IDE's or Claude's directory, by a
+ * command. What is protected below the working directory is what exists
+ * there when the command is wrapped; see {@link foundMandatoryDenies}.
  *
- * Both are anchored at the cwd, and the cwd is a name on disk that may
- * contain `[`, `*` or `?`. So the first is a literal entry, and the second
- * carries the cwd as its anchor — only the `**\/<name>` tail is pattern.
- * Compiled as one glob, a cwd like `a[b/c]d` would turn into a character
- * class and every one of these denies would match nothing.
+ * Each is a literal entry: the cwd is a name on disk that may contain `[`,
+ * `*` or `?`.
  */
 export function macGetMandatoryDenyEntries(
   allowGitConfig = false,
@@ -111,45 +119,63 @@ export function macGetMandatoryDenyEntries(
   allowIdeDirectories = false,
 ): PathEntry[] {
   const cwd = normalizePathForSandbox(process.cwd(), { literal: true })
-  const entries: PathEntry[] = []
   const literal = (relativePath: string): PathEntry =>
     toLiteralPathEntry(path.resolve(cwd, relativePath))
+  return [
+    ...getDangerousFiles(allowGitmodules).map(literal),
+    ...getDangerousDirectories(allowIdeDirectories).map(literal),
+    // Git hooks are always blocked for security
+    literal('.git/hooks'),
+    // Git config - conditionally blocked based on allowGitConfig setting
+    ...(allowGitConfig ? [] : [literal('.git/config')]),
+  ]
+}
+
+/**
+ * The mandatory write denies as patterns: each dangerous name anywhere
+ * below the working directory, whether it exists or not. Used in place of
+ * what the scan found when there is too much to scan or to name in one
+ * profile ({@link foundMandatoryDenies}).
+ *
+ * A pattern covers a path that does not exist yet, so under these no
+ * repository can be made below the working directory (`git init`,
+ * `git clone` and `git submodule add` fail there), and no `.vscode`, `.idea`
+ * or `.claude/commands`.
+ *
+ * Each is anchored at the cwd, a name on disk that may contain `[`, `*` or
+ * `?`: only the `**\/<name>` tail is pattern. Compiled as one glob, a cwd
+ * like `a[b/c]d` would turn into a character class and every one of these
+ * denies would match nothing.
+ */
+export function macGetMandatoryDenyPatterns(
+  allowGitConfig = false,
+  allowGitmodules = false,
+  allowIdeDirectories = false,
+): PathEntry[] {
+  const cwd = normalizePathForSandbox(process.cwd(), { literal: true })
   const beneathCwd = (pattern: string): PathEntry =>
     anchoredGlobEntry(cwd, pattern)
-
-  // Dangerous files - static paths in CWD + glob patterns for subtree
-  for (const fileName of getDangerousFiles(allowGitmodules)) {
-    entries.push(literal(fileName))
-    entries.push(beneathCwd(`**/${fileName}`))
-  }
-
-  // Dangerous directories
-  for (const dirName of getDangerousDirectories(allowIdeDirectories)) {
-    entries.push(literal(dirName))
-    entries.push(beneathCwd(`**/${dirName}/**`))
-  }
-
-  // Git hooks are always blocked for security
-  entries.push(literal('.git/hooks'))
-  entries.push(beneathCwd('**/.git/hooks/**'))
-
-  // Git keeps a submodule's repository at <gitdir>/modules/<name>, where the
-  // name may hold slashes, and that repository's own submodules in its
-  // `modules` in turn. Which directory there is a repository is not known
-  // without looking, so every `hooks` and `config` below a `modules/<name>`
-  // is taken for one's: the patterns also cover a ref, or a submodule, of
-  // that name in there. The deny covers the directory itself too, so that an
-  // absent or emptied one cannot be made a link to somewhere writable.
-  entries.push(beneathCwd('**/.git/modules/*/**/hooks'))
-
-  // Git config - conditionally blocked based on allowGitConfig setting
-  if (!allowGitConfig) {
-    entries.push(literal('.git/config'))
-    entries.push(beneathCwd('**/.git/config'))
-    entries.push(beneathCwd('**/.git/modules/*/**/config'))
-  }
-
-  return entries
+  return [
+    ...getDangerousFiles(allowGitmodules).map(name => beneathCwd(`**/${name}`)),
+    ...getDangerousDirectories(allowIdeDirectories).map(name =>
+      beneathCwd(`**/${name}/**`),
+    ),
+    beneathCwd('**/.git/hooks/**'),
+    // Git keeps a submodule's repository at <gitdir>/modules/<name>, where
+    // the name may hold slashes, and that repository's own submodules in its
+    // `modules` in turn. Which directory there is a repository is not known
+    // without looking, so every `hooks` and `config` below a `modules/<name>`
+    // is taken for one's: the patterns also cover a ref, or a submodule, of
+    // that name in there. The deny covers the directory itself too, so that
+    // an absent or emptied one cannot be made a link to somewhere writable.
+    beneathCwd('**/.git/modules/*/**/hooks'),
+    ...(allowGitConfig
+      ? []
+      : [
+          beneathCwd('**/.git/config'),
+          beneathCwd('**/.git/modules/*/**/config'),
+        ]),
+  ]
 }
 
 export interface SandboxViolationEvent {
@@ -782,24 +808,18 @@ function groupDenyTail(group: LiteralDenyGroup): string {
 }
 
 /**
- * Regex filters for a {@link LiteralDenyGroup}, chunked so no regex exceeds
- * {@link SBPL_STRING_MAX_BYTES}. `deny` matches each `<dir>/<name>/<leaf>`
- * and everything beneath it (the `subpath` semantics of a literal deny);
- * `pins` match each `<dir>/<name>` directory itself, the move-blocking
- * literal a per-path deny would have added for its parent.
+ * `names` as regex alternations (`a|b|c`), split so that none, with
+ * `fixedLength` bytes of regex around it, exceeds
+ * {@link SBPL_STRING_MAX_BYTES}.
  */
-function literalDenyGroupFilters(group: LiteralDenyGroup): {
-  deny: string[]
-  pins: string[]
-} {
-  const prefix = groupRegexPrefix(group)
-  const denyTail = groupDenyTail(group)
-  const pinTail = ')$'
-  const fixedLength = regexLength(prefix) + regexLength(denyTail)
+function nameAlternations(
+  names: readonly string[],
+  fixedLength: number,
+): string[] {
   const chunks: string[][] = []
   let chunk: string[] = []
   let chunkLength = 0
-  for (const name of group.names.map(escapeRegexLiteral)) {
+  for (const name of names.map(escapeRegexLiteral)) {
     const nameLength = regexLength(name) + (chunk.length === 0 ? 0 : 1)
     if (
       chunk.length > 0 &&
@@ -813,15 +833,250 @@ function literalDenyGroupFilters(group: LiteralDenyGroup): {
     chunkLength += chunk.length === 1 ? regexLength(name) : nameLength
   }
   chunks.push(chunk)
-  const alternations = chunks.map(names => names.join('|'))
+  return chunks.map(chunkNames => chunkNames.join('|'))
+}
+
+/**
+ * Regex filters for a {@link LiteralDenyGroup}, chunked so no regex exceeds
+ * {@link SBPL_STRING_MAX_BYTES}. `deny` matches each `<dir>/<name>/<leaf>`
+ * and everything beneath it (the `subpath` semantics of a literal deny);
+ * `pins` match each `<dir>/<name>` directory itself, the move-blocking
+ * literal a per-path deny would have added for its parent, and for a leaf
+ * of more than one component (`.git/hooks`) each directory on the way to it
+ * (`<dir>/<name>/.git`).
+ */
+function literalDenyGroupFilters(group: LiteralDenyGroup): {
+  deny: string[]
+  pins: string[]
+} {
+  const prefix = groupRegexPrefix(group)
+  const denyTail = groupDenyTail(group)
+  const pinTail = ')$'
+  const alternations = nameAlternations(
+    group.names,
+    regexLength(prefix) + regexLength(denyTail),
+  )
+  // Shorter than the deny tail, each being the start of a leaf.
+  const pinTails = new Set([pinTail])
+  for (const leaf of group.leaves) {
+    const parts = leaf.split('/')
+    for (let length = 1; length < parts.length; length++) {
+      const onTheWay = escapeRegexLiteral(parts.slice(0, length).join('/'))
+      pinTails.add(`)/${onTheWay}$`)
+    }
+  }
   return {
     deny: alternations.map(
       names => `(regex ${escapePath(prefix + names + denyTail)})`,
     ),
-    pins: alternations.map(
-      names => `(regex ${escapePath(prefix + names + pinTail)})`,
+    pins: alternations.flatMap(names =>
+      [...pinTails].map(tail => `(regex ${escapePath(prefix + names + tail)})`),
     ),
   }
+}
+
+/** A filter that holds for the directories among what `regex` matches. */
+function directoryFilter(regex: string): string {
+  return `(require-all (regex ${escapePath(regex)}) (vnode-type DIRECTORY))`
+}
+
+/**
+ * How many directories the scan for {@link foundMandatoryDenies} reads, and
+ * how much what it found may add to a profile. Each bounds what every
+ * command pays. A read is tens of microseconds. sandbox-exec's start grows
+ * faster than the number of filters it compiles, and with the length of the
+ * regexes among them. Measured on macOS 27, arm64, over a start of 16 ms:
+ *
+ * - repositories each alone in its parent, seven filters apiece: 50 add
+ *   45 ms, 100 add 170 ms, 200 add 640 ms, 800 add 10 s;
+ * - repositories side by side in one directory, folded into regexes: 1000
+ *   (140 KB) add 110 ms, 3000 (440 KB) add 590 ms, and 10 000 no longer fit
+ *   in ARG_MAX.
+ *
+ * The limits allow about 80 of the first kind or 1000 of the second, near
+ * 100 ms. Past any of the three, the patterns stand in.
+ */
+const FOUND_SCAN_MAX_DIRECTORIES = 3_000
+const FOUND_MAX_FILTERS = 600
+const FOUND_MAX_FILTER_BYTES = 128 * 1024
+
+/** The denies for what a scan found below the working directory. */
+interface FoundMandatoryDenies {
+  /** One literal each, and one for each directory that could not be listed. */
+  entries: PathEntry[]
+  /**
+   * The same name in many directories of one parent, the repositories of a
+   * workspace or the packages of a monorepo, in one regex per chunk of
+   * directory names: sandbox-exec's start follows the number of filters far
+   * more than their length.
+   */
+  groups: LiteralDenyGroup[]
+}
+
+/**
+ * The mandatory write denies below the working directory: a literal for each
+ * protected path that exists there now, as Linux has a mount for each
+ * ({@link scanMandatoryDenyPathsSync}). A literal holds whether or not its
+ * path exists, so a repository's hooks are denied before it has any, and
+ * {@link moveBlockingFilters} keeps each directory above it in place: `r`,
+ * of `r/.git/hooks`, cannot be moved to another write path, given a hook
+ * there, and moved back.
+ *
+ * What does not exist yet is not denied, so a command can make a repository
+ * (`git init`, `git clone`), and write a hook in it in the same command. The
+ * next wrap finds it.
+ *
+ * Returns `undefined` when the working directory has more in it than the
+ * scan reads, or more protected paths than a profile carries. THREAT: a
+ * sandboxed command decides both for the next wrap, so neither may leave a
+ * path unprotected; the caller uses {@link macGetMandatoryDenyPatterns}
+ * and {@link everyHolderLevelFilters} then.
+ */
+function foundMandatoryDenies(
+  depth: number,
+  allowGitConfig: boolean,
+  allowGitmodules: boolean,
+  allowIdeDirectories: boolean,
+): FoundMandatoryDenies | undefined {
+  const scan = scanMandatoryDenyPathsSync(
+    {
+      cwd: normalizePathForSandbox(process.cwd(), { literal: true }),
+      depth,
+      allowGitConfig,
+      allowGitmodules,
+      allowIdeDirectories,
+    },
+    FOUND_SCAN_MAX_DIRECTORIES,
+  )
+  const denies = scan.complete ? groupFoundPaths(scan) : undefined
+  const size = denies && foundFilterSize(denies)
+  if (
+    size !== undefined &&
+    size.filters <= FOUND_MAX_FILTERS &&
+    size.bytes <= FOUND_MAX_FILTER_BYTES
+  ) {
+    return denies
+  }
+  logForDebugging(
+    `[Sandbox macOS] ${
+      size === undefined
+        ? `More than ${FOUND_SCAN_MAX_DIRECTORIES} directories in the first ${depth} levels of the working directory`
+        : `The protected paths below the working directory take ${size.filters} profile filters of ${size.bytes} bytes, more than ${FOUND_MAX_FILTERS} or ${FOUND_MAX_FILTER_BYTES}`
+    }: protecting by pattern instead, under which no repository can be made below the working directory and no directory at those levels renamed. A lower mandatoryDenySearchDepth reads fewer levels and leaves the deeper paths unprotected.`,
+    { level: 'warn' },
+  )
+  return undefined
+}
+
+/** A scan's result as entries and {@link LiteralDenyGroup}s. */
+function groupFoundPaths(scan: MandatoryDenyScan): FoundMandatoryDenies {
+  // The names are on disk, with no link on the way from the cwd: they are
+  // taken as they are, and what a protected name links to is not followed.
+  const entry = (literalPath: string): PathEntry => ({
+    glob: false,
+    path: literalPath,
+  })
+  const entries = scan.unlisted.map(entry)
+  const groups: LiteralDenyGroup[] = []
+  const byParent = new Map<string, Map<string, string[]>>()
+  for (const { holder, name } of scan.found) {
+    const parent = path.dirname(holder)
+    // A group's regex is spelled `<dir>/<name>/<leaf>`.
+    if (parent === '/' || parent === holder) {
+      entries.push(entry(path.join(holder, name)))
+      continue
+    }
+    let byName = byParent.get(parent)
+    if (!byName) {
+      byName = new Map()
+      byParent.set(parent, byName)
+    }
+    const holders = byName.get(name)
+    if (holders) holders.push(path.basename(holder))
+    else byName.set(name, [path.basename(holder)])
+  }
+  for (const [dir, byName] of byParent) {
+    // The names held by the same directories, a repository's hooks and its
+    // config, share a regex.
+    const byHolders = new Map<string, { holders: string[]; leaves: string[] }>()
+    for (const [leaf, holders] of byName) {
+      const key = holders.join('/')
+      const same = byHolders.get(key)
+      if (same) same.leaves.push(leaf)
+      else byHolders.set(key, { holders, leaves: [leaf] })
+    }
+    for (const { holders, leaves } of byHolders.values()) {
+      const group: LiteralDenyGroup = { dir, names: [], leaves }
+      const fixedLength =
+        regexLength(groupRegexPrefix(group)) + regexLength(groupDenyTail(group))
+      const names = holders.filter(
+        name =>
+          fixedLength + regexLength(escapeRegexLiteral(name)) <=
+          SBPL_STRING_MAX_BYTES,
+      )
+      if (names.length >= MIN_DENY_GROUP_SIZE) {
+        group.names = names
+        groups.push(group)
+      }
+      for (const name of holders) {
+        if (group.names.includes(name)) continue
+        for (const leaf of leaves) {
+          entries.push(entry(path.join(dir, name, leaf)))
+        }
+      }
+    }
+  }
+  return { entries, groups }
+}
+
+/** What `denies` adds to a profile's two write-deny rules. */
+function foundFilterSize(denies: FoundMandatoryDenies): {
+  filters: number
+  bytes: number
+} {
+  const move = moveBlockingFilters(denies.entries)
+  const deny = denies.entries.map(denyPathFilter)
+  for (const group of denies.groups) {
+    const filters = literalDenyGroupFilters(group)
+    deny.push(...filters.deny)
+    for (const filter of [...filters.deny, ...filters.pins]) move.add(filter)
+    for (const dir of [group.dir, ...getAncestorDirectories(group.dir)]) {
+      move.add(`(literal ${escapePath(dir)})`)
+    }
+  }
+  const all = [...deny, ...move]
+  return {
+    filters: all.length,
+    bytes: all.reduce((sum, filter) => sum + Buffer.byteLength(filter), 0),
+  }
+}
+
+/**
+ * The move blocks that go with {@link macGetMandatoryDenyPatterns}. A
+ * pattern reaches the directories that hold a protected path through a `**`,
+ * which matches every directory, so it cannot keep the ones that matter in
+ * place ({@link globLevelFilters}); and which those are is what the scan did
+ * not get to say. So every directory at the levels the scan reads is kept in
+ * place, and every directory below a `.git/modules`: none can be moved to
+ * another write path, given a hook there, and moved back. They block unlink
+ * only, which refuses the rename, the removal and the swap (`renamex_np`
+ * with `RENAME_SWAP` asks for unlink on both names) of a directory that is
+ * there; a directory can still be made.
+ */
+function everyHolderLevelFilters(maxDepth: number): string[] {
+  const cwd = normalizePathForSandbox(process.cwd(), { literal: true })
+  const prefix = `^${escapeRegexLiteral(cwd === '/' ? '' : cwd)}`
+  const modules = escapeRegexLiteral('.git/modules')
+  const filters = [directoryFilter(`${prefix}/(.*/)?${modules}/.*$`)]
+  // No `{1,n}`: Seatbelt compiles one and then does not repeat by it (under
+  // `(/[^/]+){1,2}$` a directory one level down was renamed). So one
+  // optional group inside the other, per level.
+  let levels = ''
+  for (let level = 1; level < maxDepth; level++) {
+    levels = levels === '' ? '/[^/]+' : `/[^/]+(${levels})?`
+  }
+  if (levels !== '') filters.push(directoryFilter(`${prefix}${levels}$`))
+  return filters
 }
 
 /**
@@ -903,7 +1158,9 @@ const NAME_TOKENS: ReadonlySet<GlobTokenKind> = new Set([
  * the `**` (for the mandatory denies, every directory in the cwd), so
  * blocking them would refuse every rename there, and a rename that stays
  * in that region keeps the path inside the pattern. Moving one of those
- * directories out of the region and back is not stopped.
+ * directories out of the region and back is not stopped by these; for the
+ * mandatory patterns {@link everyHolderLevelFilters} stops it, and for a
+ * caller's own `denyWrite` pattern nothing does.
  */
 function globLevelFilters(entry: GlobPathEntry): string[] {
   const baseDir = entryBaseDir(entry)
@@ -917,8 +1174,6 @@ function globLevelFilters(entry: GlobPathEntry): string[] {
   for (const token of parseGlob(entry.path.slice(literal.length))) {
     // An empty level is the bounding directory, which moveBlockingFilters
     // already pins by name.
-    // TODO(SRT-11): a directory a `**` spans that holds an existing protected
-    // path can be moved out of the region and back; Linux pins it.
     if (
       token.kind === GlobTokenKind.Separator &&
       level !== '' &&
@@ -1066,6 +1321,7 @@ function generateWriteRules(
   allowGitmodules: boolean,
   allowIdeDirectories: boolean,
   writeRoots: readonly PathEntry[],
+  mandatoryDenySearchDepth: number,
 ): string[] {
   if (!config) {
     return [`(allow file-write*)`]
@@ -1080,21 +1336,27 @@ function generateWriteRules(
   }
   rules.push(...renderRule('allow', ['file-write*'], allowFilters, logTag))
 
-  // Combine user-specified and mandatory deny patterns (no ripgrep needed on
-  // macOS). The caller's spellings are patterns when they read as patterns;
-  // the mandatory entries carry their own literal/glob split.
+  // Combine user-specified and mandatory denies. The caller's spellings are
+  // patterns when they read as patterns; the mandatory entries carry their
+  // own literal/glob split. Below the working directory the mandatory ones
+  // are what exists there now, or patterns when that is too much to name.
+  const found = foundMandatoryDenies(
+    mandatoryDenySearchDepth,
+    allowGitConfig,
+    allowGitmodules,
+    allowIdeDirectories,
+  )
+  const lifted = [allowGitConfig, allowGitmodules, allowIdeDirectories] as const
   const denyEntries = [
     ...(config.denyWithinAllow || []).map(toPathEntry),
     ...(config.literalDenyWithinAllow ?? []).map(toLiteralPathEntry),
-    ...macGetMandatoryDenyEntries(
-      allowGitConfig,
-      allowGitmodules,
-      allowIdeDirectories,
-    ),
+    ...macGetMandatoryDenyEntries(...lifted),
+    ...(found ? found.entries : macGetMandatoryDenyPatterns(...lifted)),
   ]
   denyEntries.push(...alsoReadAs(config.denyWithinAllow, 'deny'))
 
   const { groups, rest: ungrouped } = groupLiteralDenyPaths(denyEntries)
+  if (found) groups.push(...found.groups)
   const groupFilters = groups.map(literalDenyGroupFilters)
 
   const denyFilters = new Set<string>()
@@ -1132,6 +1394,17 @@ function generateWriteRules(
     ),
   )
 
+  if (!found) {
+    rules.push(
+      ...renderRule(
+        'deny',
+        ['file-write-unlink'],
+        new Set(everyHolderLevelFilters(mandatoryDenySearchDepth)),
+        logTag,
+      ),
+    )
+  }
+
   return rules
 }
 
@@ -1153,6 +1426,7 @@ function generateSandboxProfile({
   allowGitConfig = false,
   allowGitmodules = false,
   allowIdeDirectories = false,
+  mandatoryDenySearchDepth = MACOS_DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   enableWeakerNetworkIsolation = false,
   allowAppleEvents = false,
   logTag,
@@ -1172,6 +1446,7 @@ function generateSandboxProfile({
   allowGitConfig?: boolean
   allowGitmodules?: boolean
   allowIdeDirectories?: boolean
+  mandatoryDenySearchDepth?: number
   enableWeakerNetworkIsolation?: boolean
   allowAppleEvents?: boolean
   logTag: string
@@ -1468,6 +1743,7 @@ function generateSandboxProfile({
       allowGitmodules,
       allowIdeDirectories,
       writeRoots,
+      mandatoryDenySearchDepth,
     ),
   )
 
@@ -1540,6 +1816,7 @@ export function wrapCommandWithSandboxMacOS(
     allowGitConfig = false,
     allowGitmodules = false,
     allowIdeDirectories = false,
+    mandatoryDenySearchDepth,
     gitSafeDirectories,
     enableWeakerNetworkIsolation = false,
     allowAppleEvents = false,
@@ -1612,6 +1889,7 @@ export function wrapCommandWithSandboxMacOS(
     allowGitConfig,
     allowGitmodules,
     allowIdeDirectories,
+    mandatoryDenySearchDepth,
     enableWeakerNetworkIsolation,
     allowAppleEvents,
     logTag,

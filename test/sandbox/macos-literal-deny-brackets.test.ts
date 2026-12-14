@@ -11,6 +11,7 @@ import {
 import { SentinelRegistry } from '../../src/sandbox/credential-sentinel.js'
 import { denyGlobRegex } from '../../src/sandbox/glob-pattern.js'
 import { normalizePathForSandbox } from '../../src/sandbox/sandbox-utils.js'
+import { floodPastMacScan } from '../helpers/mandatory-scan.js'
 import { isMacOS, isWindows } from '../helpers/platform.js'
 
 /**
@@ -19,9 +20,10 @@ import { isMacOS, isWindows } from '../helpers/platform.js'
  * spelling is resolved against it, and a cwd may contain `[`, `*` or `?`.
  * Compiled as a glob, `a[b/c]d` turns into a one-character class and the
  * filter stops matching the directory it was built from, so the deny
- * covers nothing. The `**\/.git/hooks/**` pattern does not make up for
- * it: it covers what is inside the directory, never the directory vnode,
- * which is what `mv` and `ln -s` operate on.
+ * covers nothing. The `**\/.git/hooks/**` pattern, which stands in where
+ * the working directory holds too much to scan, does not make up for it: it
+ * covers what is inside the directory, never the directory vnode, which is
+ * what `mv` and `ln -s` operate on.
  *
  * The profile tests only inspect generated SBPL and run on every POSIX
  * host; the enforcement tests run the profile under sandbox-exec.
@@ -99,12 +101,35 @@ describe.if(!isWindows)(
     })
 
     it('keeps the cwd literal in the subtree patterns', () => {
-      const profile = wrap(tree, 'true')
-      // `**\/.git/hooks/**` is anchored at the cwd, so only the tail is a
-      // pattern; the cwd itself is escaped into the regex.
-      const anchor = tree.work.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const expected = `^${anchor}/(.*/)?\\.git/hooks/.*(/.*)?$`
-      expect(profile).toContain(`(regex ${JSON.stringify(expected)})`)
+      // The patterns stand in where there is too much to scan.
+      const flood = floodPastMacScan(tree.work)
+      try {
+        const profile = wrap(tree, 'true')
+        // `**\/.git/hooks/**` is anchored at the cwd, so only the tail is a
+        // pattern; the cwd itself is escaped into the regex.
+        const anchor = tree.work.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const expected = `^${anchor}/(.*/)?\\.git/hooks/.*(/.*)?$`
+        expect(profile).toContain(`(regex ${JSON.stringify(expected)})`)
+      } finally {
+        rmSync(flood, { recursive: true, force: true })
+      }
+    })
+
+    it('keeps the cwd literal in a regex that names many directories', () => {
+      // The same protected path in four directories of one parent is one
+      // regex, spelled from names on disk.
+      const names = ['r0', 'r1', 'r2', 'r3']
+      for (const name of names) {
+        mkdirSync(join(tree.work, 'ws', name, '.git'), { recursive: true })
+      }
+      try {
+        const profile = wrap(tree, 'true')
+        const anchor = tree.work.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const expected = `^${anchor}/ws/(${names.join('|')})/(\\.git/config|\\.git/hooks)(/.*)?$`
+        expect(profile).toContain(`(regex ${JSON.stringify(expected)})`)
+      } finally {
+        rmSync(join(tree.work, 'ws'), { recursive: true, force: true })
+      }
     })
 
     it('denies every cwd-joined dangerous path by subpath', () => {
@@ -415,6 +440,9 @@ describe.if(!isWindows)(
     beforeAll(() => {
       originalCwd = process.cwd()
       tree = bracketTree('bracket-deny-anchor')
+      // The mandatory subtree patterns stand in where there is too much to
+      // scan.
+      floodPastMacScan(tree.work)
       process.chdir(tree.work)
     })
 

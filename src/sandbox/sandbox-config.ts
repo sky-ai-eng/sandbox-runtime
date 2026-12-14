@@ -1013,20 +1013,19 @@ export const IgnoreViolationsConfigSchema = z
   )
 
 /**
- * Ripgrep configuration schema
+ * Ripgrep configuration schema.
+ *
+ * @deprecated ripgrep is no longer run: the paths to protect are looked for
+ * in-process. The schema stays so that a configuration that sets `ripgrep` is
+ * still accepted.
  */
 export const RipgrepConfigSchema = z.strictObject({
-  command: z.string().describe('The ripgrep command to execute'),
+  command: z.string().describe('Ignored: ripgrep is no longer run'),
   args: z
     .array(z.string())
     .optional()
-    .describe('Additional arguments to pass before ripgrep args'),
-  argv0: z
-    .string()
-    .optional()
-    .describe(
-      'Override argv[0] when spawning (for multicall binaries that dispatch on argv[0])',
-    ),
+    .describe('Ignored: ripgrep is no longer run'),
+  argv0: z.string().optional().describe('Ignored: ripgrep is no longer run'),
 })
 
 /**
@@ -1245,7 +1244,8 @@ export const SandboxRuntimeConfigSchema = z
           'Default: false.',
       ),
     ripgrep: RipgrepConfigSchema.optional().describe(
-      'Custom ripgrep configuration (default: { command: "rg" })',
+      'Deprecated and ignored. ripgrep is no longer a dependency: the paths to protect are ' +
+        'looked for in-process. Accepted so that existing configurations stay valid.',
     ),
     mandatoryDenySearchDepth: z
       .number()
@@ -1254,10 +1254,13 @@ export const SandboxRuntimeConfigSchema = z
       .max(10)
       .optional()
       .describe(
-        'How deep below the working directory dangerous names are looked for on Linux (default: 3): ' +
-          'a dangerous file down to this depth, and a dangerous directory, or the hooks and ' +
-          'config of a repository, one level higher up. ' +
-          'Higher values provide more protection but slower performance.',
+        'How many levels of directories, the working directory among them, are read for the ' +
+          'paths that are always write-protected (default: 3 on Linux, 5 on macOS). Below the ' +
+          'working directory only what is found there when a command is wrapped is protected: a ' +
+          'dangerous file or directory, or a git repository, that lies directly in a directory ' +
+          'that was read. At 3 that is a repository up to two folders down (a/b/.git); at 5, up ' +
+          'to four. Higher values protect more and make each wrap slower; on Linux every path ' +
+          'found also costs bwrap arguments.',
       ),
     allowPty: z
       .boolean()

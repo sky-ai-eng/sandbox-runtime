@@ -14,6 +14,7 @@ import {
   wrapCommandWithSandboxLinux,
   cleanupBwrapMountPoints,
 } from '../../src/sandbox/linux-sandbox-utils.js'
+import { beforeEachScanListing } from '../helpers/mandatory-scan.js'
 import { isLinux } from '../helpers/platform.js'
 import { countMounts } from '../helpers/bwrap-argv.js'
 import { bwrapCanNamespace } from '../helpers/bwrap-namespace.js'
@@ -161,26 +162,27 @@ describe.if(isLinux)('Linux sandbox — mount-plan record and ordering', () => {
   })
 
   it('resolves a symlink-spelled denyRead directory after the mandatory-deny scan, not before it', async () => {
-    // link points at old/ when the wrap starts and at now/ once the scan (a
-    // stand-in for ripgrep that retargets it) has run. bwrap mounts the tmpfs
+    // link points at old/ when the wrap starts and at now/ once the scan,
+    // during which it is retargeted, has run. bwrap mounts the tmpfs
     // where the link points at spawn time, so the write path beneath that
     // target is the one the tmpfs wipes and the one to restore.
     const proj = tempTree({ 'old/w/f': 'x', 'now/w/f': 'x' })
     const link = join(proj, 'link')
     symlinkSync(join(proj, 'old'), link)
-    const retarget = join(proj, 'retarget.sh')
-    writeFileSync(
-      retarget,
-      `#!/bin/sh\nln -sfn ${join(proj, 'now')} ${link}\nexit 1\n`,
-      { mode: 0o755 },
-    )
+    let retargeted = false
+    const scanning = beforeEachScanListing(() => {
+      if (retargeted) return
+      retargeted = true
+      rmSync(link)
+      symlinkSync(join(proj, 'now'), link)
+    })
     const nowW = join(proj, 'now/w')
     const wrapped = await wrapCommandWithSandboxLinux({
       ...baseParams,
-      ripgrepConfig: { command: retarget },
       readConfig: { denyOnly: [link], allowWithinDeny: [] },
       writeConfig: { allowOnly: [nowW], denyWithinAllow: [] },
-    })
+    }).finally(() => scanning.restore())
+    expect(retargeted).toBe(true)
     const bind = `--bind ${nowW} ${nowW}`
     expect(wrapped.lastIndexOf(bind)).toBeGreaterThan(
       wrapped.indexOf(`--tmpfs ${link}`),

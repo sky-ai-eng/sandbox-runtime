@@ -37,14 +37,13 @@ import {
   type MitmCA,
 } from './mitm-ca.js'
 import { logForDebugging } from '../utils/debug.js'
-import { whichSync } from '../utils/which.js'
-import type { RipgrepConfig } from '../utils/ripgrep.js'
 import { getPlatform, getWslVersion } from '../utils/platform.js'
 import * as fs from 'fs'
 import { randomBytes } from 'node:crypto'
 import type {
   CredentialsConfig,
   FilesystemPathEntry,
+  RipgrepConfig,
   SandboxRuntimeConfig,
   SeccompConfig,
 } from './sandbox-config.js'
@@ -136,6 +135,8 @@ import {
   attributionKeyFor,
   decodeSandboxedCommand,
   encodeSandboxedCommand,
+  DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
+  MACOS_DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
 } from './sandbox-utils.js'
 import { ownInstallWarning } from './own-files.js'
 import {
@@ -1348,8 +1349,8 @@ async function initializeSteps(
     // normalizePathForSandbox resolves `~`, relative spellings and symlinks),
     // plus the built-in write denies the wrapper always applies.
     // It does not reproduce the wrapper's existence and boundary-symlink
-    // filters, nor the ripgrep scan for nested dangerous paths and the look
-    // for the repositories of submodules; and it still
+    // filters, nor the scan for the protected paths below the working
+    // directory and the repositories of submodules; and it still
     // reports writes bwrap permits through `--dev`, `--proc` and the tmpfs
     // over each read-denied directory. Started once, so both lists are fixed
     // at the cwd and configuration of this call, and at the disk as it is
@@ -1885,7 +1886,7 @@ function isSandboxingEnabled(): boolean {
  * srt-win resolution failure) or the inputs for the Windows probe —
  * the only platform where the sync and async variants differ.
  */
-function checkDependenciesCommon(ripgrepConfig?: RipgrepConfig):
+function checkDependenciesCommon():
   | { done: SandboxDependencyCheck }
   | {
       windows: {
@@ -1905,14 +1906,6 @@ function checkDependenciesCommon(ripgrepConfig?: RipgrepConfig):
 
   const platform = getPlatform()
   if (platform === 'linux') {
-    // ripgrep is Linux-only: it's used by linuxGetMandatoryDenyPaths() to
-    // expand glob deny-patterns to concrete paths for bwrap. macOS seatbelt
-    // profiles take regex patterns directly, so rg is never invoked there.
-    const rgToCheck = ripgrepConfig ?? config?.ripgrep ?? { command: 'rg' }
-    if (whichSync(rgToCheck.command) === null) {
-      errors.push(`ripgrep (${rgToCheck.command}) not found`)
-    }
-
     const linuxDeps = checkLinuxDependencies({
       seccompConfig: config?.seccomp,
       bwrapPath: config?.bwrapPath,
@@ -1995,16 +1988,18 @@ function mxcDependencies(
 
 /**
  * Check sandbox dependencies for the current platform
- * @param ripgrepConfig - Ripgrep command to check. If not provided, uses config from initialization or defaults to 'rg'
+ * @param _ripgrepConfig - Ignored. ripgrep is no longer a dependency: the
+ *   paths to protect are looked for in-process. The parameter keeps its place
+ *   so that callers passing `options` second keep working.
  * @returns { warnings, errors } - errors mean sandbox cannot run, warnings mean degraded functionality
  */
 function checkDependencies(
-  ripgrepConfig?: RipgrepConfig,
+  _ripgrepConfig?: RipgrepConfig,
   options?: CheckDependenciesOptions,
 ): SandboxDependencyCheck {
   const mxc = mxcDependencies(options)
   if (mxc) return mxc
-  const common = checkDependenciesCommon(ripgrepConfig)
+  const common = checkDependenciesCommon()
   if ('done' in common) return common.done
   return checkWindowsDependencies(common.windows)
 }
@@ -2017,7 +2012,7 @@ function checkDependencies(
  * result. Windows callers should prefer this variant.
  */
 async function checkDependenciesAsync(
-  ripgrepConfig?: RipgrepConfig,
+  _ripgrepConfig?: RipgrepConfig,
   options?: CheckDependenciesOptions,
 ): Promise<SandboxDependencyCheck> {
   const mxc = mxcDependencies(options)
@@ -2028,7 +2023,7 @@ async function checkDependenciesAsync(
   if (getPlatform() === 'linux' && !config?.seccomp?.argv0) {
     await getApplySeccompBinaryPathAsync(config?.seccomp?.applyPath)
   }
-  const common = checkDependenciesCommon(ripgrepConfig)
+  const common = checkDependenciesCommon()
   if ('done' in common) return common.done
   return checkWindowsDependenciesAsync(common.windows)
 }
@@ -2549,12 +2544,13 @@ function getAllowAppleEvents(): boolean | undefined {
   return config?.allowAppleEvents
 }
 
-function getRipgrepConfig(): RipgrepConfig {
-  return config?.ripgrep ?? { command: 'rg' }
-}
-
 function getMandatoryDenySearchDepth(): number {
-  return config?.mandatoryDenySearchDepth ?? 3
+  return (
+    config?.mandatoryDenySearchDepth ??
+    (getPlatform() === 'macos'
+      ? MACOS_DEFAULT_MANDATORY_DENY_SEARCH_DEPTH
+      : DEFAULT_MANDATORY_DENY_SEARCH_DEPTH)
+  )
 }
 
 type ProtectionLift =
@@ -3025,8 +3021,8 @@ async function wrapWithSandboxOnce(
 
   switch (platform) {
     case 'macos':
-      // macOS sandbox profile supports glob patterns directly, no ripgrep needed
       return wrapCommandWithSandboxMacOS({
+        mandatoryDenySearchDepth: getMandatoryDenySearchDepth(),
         command,
         commandId,
         needsNetworkRestriction,
@@ -3088,7 +3084,6 @@ async function wrapWithSandboxOnce(
         allowNestedUserNamespaces,
         allowAllUnixSockets: getAllowAllUnixSockets(),
         binShell,
-        ripgrepConfig: getRipgrepConfig(),
         mandatoryDenySearchDepth: getMandatoryDenySearchDepth(),
         allowGitConfig: getAllowGitConfig(customConfig),
         allowGitmodules: getAllowGitmodules(customConfig),
@@ -3974,6 +3969,7 @@ export interface ISandboxManager {
   isSupportedPlatform(): boolean
   isSandboxingEnabled(): boolean
   checkDependencies(
+    /** @deprecated Ignored: ripgrep is no longer a dependency. */
     ripgrepConfig?: {
       command: string
       args?: string[]
@@ -3981,6 +3977,7 @@ export interface ISandboxManager {
     options?: CheckDependenciesOptions,
   ): SandboxDependencyCheck
   checkDependenciesAsync(
+    /** @deprecated Ignored: ripgrep is no longer a dependency. */
     ripgrepConfig?: {
       command: string
       args?: string[]

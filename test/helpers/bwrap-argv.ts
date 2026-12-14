@@ -89,8 +89,8 @@ export function indexOfMount(command: string, ...words: MountWords): number {
 
 /**
  * Every mount the command carries, in emission order, each as the words
- * bwrap is given for it. Compare as a MULTISET: the mandatory-deny scan
- * takes ripgrep's hits in thread order, so that order varies run to run.
+ * bwrap is given for it. Compare as a MULTISET: the order in which the
+ * mandatory-deny scan reports what it found is no part of the plan.
  */
 export function mountsOf(command: string): string[] {
   const argv = argvOf(command)

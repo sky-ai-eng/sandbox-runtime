@@ -69,6 +69,414 @@ export function getDangerousDirectories(allowIdeDirectories = false): string[] {
 }
 
 /**
+ * How many levels of directories {@link scanMandatoryDenyPaths} reads when
+ * `mandatoryDenySearchDepth` is not set: the working directory and those up
+ * to one level fewer below it, so a protected name is found down to
+ * `a/b/.git` on Linux and `a/b/c/d/.git` on macOS.
+ *
+ * Linux reads fewer because each path found there costs mounts, and a profile
+ * past bwrap's argument limit does not start. macOS falls back to patterns
+ * past its limits, so it can afford to look further.
+ */
+export const DEFAULT_MANDATORY_DENY_SEARCH_DEPTH = 3
+export const MACOS_DEFAULT_MANDATORY_DENY_SEARCH_DEPTH = 5
+
+/**
+ * How much of one repository's `modules` {@link submoduleRepositories} reads,
+ * and how many repositories it reports there. Past either, the whole of it is
+ * reported as one directory that could not be looked into, which the caller
+ * denies whole: a sandboxed command can fill `modules` with directories,
+ * which would otherwise slow every later wrap without bound, or with
+ * directories that look like repositories, whose mounts would take the
+ * profile past bwrap's argument limit and whose filters would slow
+ * sandbox-exec's start.
+ */
+const SUBMODULE_WALK_MAX_DIRECTORIES = 10_000
+const SUBMODULE_WALK_MAX_REPOSITORIES = 500
+
+/**
+ * What git keeps in a repository that the walk does not go into below one:
+ * `hooks` is denied whole, and the others are large or hold files named after
+ * refs, where a branch named `config` would be taken for a repository.
+ */
+const REPOSITORY_CONTENTS: ReadonlySet<string> = new Set([
+  'hooks',
+  'lfs',
+  'logs',
+  'objects',
+  'refs',
+  'rr-cache',
+])
+
+/**
+ * The directory to deny whole for `unlisted`, one that could not be listed:
+ * itself, when it is a directory of this user's own, and nothing otherwise.
+ *
+ * THREAT: what cannot be listed could hold a repository, and its mode is
+ * this user's to give back from inside. Nobody else's can be given back from
+ * there, and there can be thousands of those (`/home`). What cannot be looked
+ * at, because what holds it cannot be searched, is stood in for by the
+ * directory above it.
+ */
+function unlistedStandIn(unlisted: string): string | undefined {
+  for (const dir of [unlisted, path.dirname(unlisted)]) {
+    try {
+      const stat = fs.lstatSync(dir)
+      if (!stat.isDirectory() || stat.uid !== process.getuid?.()) {
+        return undefined
+      }
+      // With no link on the way to it: a bind of `link/x` would bring what
+      // the link leads to INTO the sandbox. Asked of the directory above,
+      // since macOS gives no real path for a directory that cannot be read.
+      const above = path.dirname(dir)
+      return realPathOf(above) === above ? dir : undefined
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EACCES') return undefined
+    }
+  }
+  return undefined
+}
+
+/** Whether this process can look at what is in `dir`. */
+function canEnter(dir: string): boolean {
+  try {
+    fs.accessSync(dir, fs.constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The repositories git keeps for the submodules of the repository whose git
+ * directory is `gitDir`, at any depth, and the directories of this user's own
+ * among them that cannot be looked into, which the caller denies whole.
+ *
+ * A submodule's repository is `<gitDir>/modules/<name>`, where the name may
+ * hold slashes, and its own submodules are in its `modules` in turn
+ * (`modules/a/modules/b`). A directory there is taken for a repository when
+ * it holds a file named `config`. Links are not followed, as the scan follows
+ * none.
+ *
+ * THREAT: what a sandboxed command left there decides what the next wrap
+ * finds. A repository is known by its config because that is the one file in
+ * it the sandbox protects; its HEAD can be moved aside for a command and back
+ * after. With `allowGitConfig` the config is not protected, but then it can
+ * already point `core.hooksPath` anywhere. And the walk goes on below a
+ * repository, since a directory on the way to one (`libs` of `libs/lib`) is
+ * the command's to write a config into.
+ */
+export function submoduleRepositories(gitDir: string): {
+  repositories: string[]
+  unreadable: string[]
+} {
+  const modulesDir = path.join(gitDir, 'modules')
+  const whole = { repositories: [], unreadable: [modulesDir] }
+  const repositories: string[] = []
+  const unreadable: string[] = []
+  // A `modules` directory is never a repository itself; what is below it may be.
+  const pending = [{ dir: modulesDir, modules: true }]
+  let read = 0
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (++read > SUBMODULE_WALK_MAX_DIRECTORIES) return whole
+    const { dir, modules } = next
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EACCES') {
+        const denied = unlistedStandIn(dir)
+        if (denied !== undefined) unreadable.push(denied)
+      }
+      continue
+    }
+    const repository =
+      !modules &&
+      entries.some(entry => !entry.isDirectory() && entry.name === 'config')
+    if (repository) {
+      repositories.push(dir)
+      if (repositories.length > SUBMODULE_WALK_MAX_REPOSITORIES) return whole
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      if (repository && REPOSITORY_CONTENTS.has(entry.name)) continue
+      pending.push({
+        dir: path.join(dir, entry.name),
+        modules: repository && entry.name === 'modules',
+      })
+    }
+  }
+  return { repositories, unreadable }
+}
+
+/** A protected path the scan found: `name`, in the directory `holder`. */
+export interface FoundMandatoryDenyPath {
+  holder: string
+  /** As spelled on disk: `.bashrc`, `.vscode`, `.git/hooks`, `hooks`. */
+  name: string
+}
+
+/** What {@link scanMandatoryDenyPaths} found below a working directory. */
+export interface MandatoryDenyScan {
+  found: FoundMandatoryDenyPath[]
+  /**
+   * Directories of this user's own that could not be listed. What they hold
+   * is not known, so the caller denies each whole.
+   */
+  unlisted: string[]
+  /** False when the scan stopped before it had read every level. */
+  complete: boolean
+}
+
+export interface MandatoryDenyScanOptions {
+  /** The working directory, with no link on the way to it. */
+  cwd: string
+  /**
+   * How many levels of directories are read: the working directory and
+   * `depth - 1` levels below it. A protected name is found when it lies
+   * directly in a directory that is read.
+   */
+  depth: number
+  allowGitConfig?: boolean
+  allowGitmodules?: boolean
+  allowIdeDirectories?: boolean
+}
+
+/**
+ * The part of a scan that does not depend on how directories are listed:
+ * what a directory's entries hold, and which of them to read next.
+ */
+function mandatoryDenyScanner({
+  cwd,
+  allowGitConfig = false,
+  allowGitmodules = false,
+  allowIdeDirectories = false,
+}: MandatoryDenyScanOptions): {
+  visit(dir: string, entries: fs.Dirent[] | unknown): string[]
+  finish(complete: boolean): MandatoryDenyScan
+} {
+  // Names are compared without case: a repository on a filesystem that
+  // ignores case is one to git however its `.git` is spelled. What is denied
+  // is the name as it is on disk.
+  const files = new Set(
+    getDangerousFiles(allowGitmodules).map(normalizeCaseForComparison),
+  )
+  const directories = getDangerousDirectories(allowIdeDirectories).map(name =>
+    normalizeCaseForComparison(name).split('/'),
+  )
+  const repositoryNames = ['hooks', ...(allowGitConfig ? [] : ['config'])]
+  const found: FoundMandatoryDenyPath[] = []
+  const unlisted: string[] = []
+  const gitDirs: string[] = []
+
+  /** The directory `names` spells below `dir`, as it is on disk, if there. */
+  const directoryBelow = (
+    dir: string,
+    names: readonly string[],
+  ): string[] | undefined => {
+    const spelled: string[] = []
+    let at = dir
+    for (const name of names) {
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(at, { withFileTypes: true })
+      } catch {
+        return undefined
+      }
+      const entry = entries.find(
+        candidate =>
+          candidate.isDirectory() &&
+          normalizeCaseForComparison(candidate.name) === name,
+      )
+      if (entry === undefined) return undefined
+      spelled.push(entry.name)
+      at = path.join(at, entry.name)
+    }
+    return spelled
+  }
+
+  return {
+    visit(dir, entries) {
+      // What can be listed and not entered is as little known: nothing in it
+      // can be looked at, and on Linux nothing in it can be mounted over.
+      if (!Array.isArray(entries) || !canEnter(dir)) {
+        if (Array.isArray(entries) || !isAbsenceErrno(entries)) {
+          const denied = unlistedStandIn(dir)
+          // Never the directory above the working directory.
+          if (
+            denied !== undefined &&
+            !path.relative(cwd, denied).startsWith('..')
+          ) {
+            unlisted.push(denied)
+          }
+        }
+        return []
+      }
+      const next: string[] = []
+      for (const entry of entries as fs.Dirent[]) {
+        const name = normalizeCaseForComparison(entry.name)
+        // A link is not followed, and one at a protected name is not found.
+        if (entry.isFile() && files.has(name)) {
+          found.push({ holder: dir, name: entry.name })
+        }
+        if (!entry.isDirectory()) continue
+        const at = path.join(dir, entry.name)
+        if (name === '.git') {
+          // A `.git` that is a file, a worktree's or a submodule's, holds
+          // nothing. One that is a directory is taken for a repository
+          // whatever it holds: its hooks are denied before there are any,
+          // and nothing in it decides whether the next scan sees it.
+          gitDirs.push(at)
+          for (const leaf of repositoryNames) {
+            found.push({ holder: dir, name: `${entry.name}/${leaf}` })
+          }
+          // Not read: what else it holds is git's, and its submodules'
+          // repositories are looked for in `finish`.
+          continue
+        }
+        let whole = false
+        for (const [first, ...rest] of directories) {
+          if (first !== name) continue
+          const below = directoryBelow(at, rest)
+          if (below === undefined) continue
+          found.push({ holder: dir, name: [entry.name, ...below].join('/') })
+          whole ||= rest.length === 0
+        }
+        // What is denied whole holds nothing more to find, and node_modules
+        // is as large as the rest of a tree together.
+        if (!whole && name !== 'node_modules') next.push(at)
+      }
+      return next
+    },
+    finish(complete) {
+      // Not bounded by the depth, which bounds how much of the tree is read:
+      // this reads only below each repository's `modules`, within limits of
+      // its own, and a submodule's repository lies three levels below its
+      // superproject's .git, or more.
+      for (const gitDir of gitDirs) {
+        const { repositories, unreadable } = submoduleRepositories(gitDir)
+        unlisted.push(...unreadable)
+        for (const repository of repositories) {
+          for (const leaf of repositoryNames) {
+            found.push({ holder: repository, name: leaf })
+          }
+        }
+      }
+      // In one order whatever order the directories were listed in, so that
+      // the same tree gives the same profile.
+      const byPath = (a: string, b: string): number =>
+        a < b ? -1 : a > b ? 1 : 0
+      found.sort((a, b) => byPath(a.holder, b.holder) || byPath(a.name, b.name))
+      return { found, unlisted: [...new Set(unlisted)].sort(byPath), complete }
+    },
+  }
+}
+
+/** How many directories {@link scanMandatoryDenyPaths} lists at a time. */
+const SCAN_READS_AT_ONCE = 32
+
+/**
+ * The paths below a working directory that are always write-protected and
+ * exist now: each dangerous file and directory, the hooks and config of each
+ * repository, and those of each repository's submodules. Both the Linux and
+ * the macOS backend deny what this finds, and keep the directories above it
+ * in place; neither protects below the working directory what it does not
+ * find.
+ *
+ * The tree is read level by level, the working directory first, so a scan
+ * that stops early has read every level above the one it stopped in. Links
+ * are not followed, and `node_modules` and `.git` directories are not read.
+ * No file in the tree decides what is found: there is no ignore file to
+ * honor.
+ *
+ * This form reads without blocking and stops after `timeoutMs`, with what it
+ * found by then and `complete: false`. THREAT: a sandboxed command decides
+ * how large the tree the next scan reads is. A caller that has nothing to
+ * fall back on (Linux) leaves what was not reached unprotected.
+ */
+export async function scanMandatoryDenyPaths(
+  options: MandatoryDenyScanOptions,
+  { timeoutMs, signal }: { timeoutMs: number; signal?: AbortSignal },
+): Promise<MandatoryDenyScan> {
+  const scanner = mandatoryDenyScanner(options)
+  // A listing can take as long as the file system likes (a network mount
+  // that does not answer), so the scan does not wait for one past its time
+  // or past the caller's abort.
+  const STOPPED = Symbol('stopped')
+  let stop: () => void = () => {}
+  const stopped = new Promise<typeof STOPPED>(resolve => {
+    stop = () => resolve(STOPPED)
+  })
+  const timer = setTimeout(stop, timeoutMs)
+  signal?.addEventListener('abort', stop, { once: true })
+  try {
+    let level = [options.cwd]
+    for (let depth = 0; depth < options.depth && level.length > 0; depth++) {
+      const next: string[] = []
+      for (let from = 0; from < level.length; from += SCAN_READS_AT_ONCE) {
+        signal?.throwIfAborted()
+        const dirs = level.slice(from, from + SCAN_READS_AT_ONCE)
+        const listings = await Promise.race([
+          Promise.all(
+            dirs.map(dir =>
+              fs.promises
+                .readdir(dir, { withFileTypes: true })
+                .catch((error: unknown) => error),
+            ),
+          ),
+          stopped,
+        ])
+        if (listings === STOPPED) {
+          // Stopped by the caller, it found nothing: the caller must not be
+          // handed a command without the denies it would have found.
+          signal?.throwIfAborted()
+          return scanner.finish(false)
+        }
+        for (const [index, dir] of dirs.entries()) {
+          next.push(...scanner.visit(dir, listings[index]))
+        }
+      }
+      level = next
+    }
+    signal?.throwIfAborted()
+    return scanner.finish(true)
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', stop)
+  }
+}
+
+/**
+ * {@link scanMandatoryDenyPaths} for a caller that cannot wait (the macOS
+ * wrap is synchronous). It blocks, so it is bounded by how many directories
+ * it reads, not by time: past `maxDirectories` it returns `complete: false`,
+ * and the caller must not use what was found as if it were everything.
+ */
+export function scanMandatoryDenyPathsSync(
+  options: MandatoryDenyScanOptions,
+  maxDirectories: number,
+): MandatoryDenyScan {
+  const scanner = mandatoryDenyScanner(options)
+  let read = 0
+  let level = [options.cwd]
+  for (let depth = 0; depth < options.depth && level.length > 0; depth++) {
+    const next: string[] = []
+    for (const dir of level) {
+      if (++read > maxDirectories) return scanner.finish(false)
+      let entries: fs.Dirent[] | unknown
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true })
+      } catch (error) {
+        entries = error
+      }
+      next.push(...scanner.visit(dir, entries))
+    }
+    level = next
+  }
+  return scanner.finish(true)
+}
+
+/**
  * Normalizes a path for case-insensitive comparison.
  * This prevents bypassing security checks using mixed-case paths on case-insensitive
  * filesystems (macOS/Windows) like `.cLauDe/Settings.locaL.json`.
