@@ -42,8 +42,13 @@ import {
   normalizePathForSandbox,
   scanMandatoryDenyPaths,
   scanMandatoryDenyPathsSync,
+  submoduleRepositories,
 } from '../../src/sandbox/sandbox-utils.js'
-import { beforeEachScanListing } from '../helpers/mandatory-scan.js'
+import {
+  beforeEachScanListing,
+  holdScanListings,
+  listScanWithoutTypes,
+} from '../helpers/mandatory-scan.js'
 import { isLinux, isSupportedPlatform } from '../helpers/platform.js'
 
 /**
@@ -520,18 +525,24 @@ describe.if(isSupportedPlatform)(
               unlisted: expected,
               complete: true,
             })
-            expect(scanMandatoryDenyPathsSync(options, 1000)).toEqual(scan)
+            expect(
+              scanMandatoryDenyPathsSync(options, { maxDirectories: 1000 }),
+            ).toEqual(scan)
             // Nobody else's mode can be given back from inside.
             const uid = process.getuid!()
             const getuid = spyOn(process, 'getuid').mockReturnValue(uid + 1)
             try {
               expect(
-                scanMandatoryDenyPathsSync(options, 1000).unlisted,
+                scanMandatoryDenyPathsSync(options, { maxDirectories: 1000 })
+                  .unlisted,
               ).toEqual([])
             } finally {
               getuid.mockRestore()
             }
 
+            // A profile cannot spell a name with a newline in it, so macOS
+            // protects by pattern where there is one; without it, by name.
+            rmdirSync(join(project, 'locked\nrg: /etc: Permission denied'))
             const params = {
               command: 'true',
               needsNetworkRestriction: false,
@@ -554,7 +565,7 @@ describe.if(isSupportedPlatform)(
               join(project, 'listed-only'),
               join(project, 'entered-only'),
             ]) {
-              chmodSync(directory, 0o755)
+              if (existsSync(directory)) chmodSync(directory, 0o755)
             }
           }
         },
@@ -622,7 +633,7 @@ describe.if(isSupportedPlatform)(
                 allowGitmodules: true,
                 allowIdeDirectories: true,
               },
-              1000,
+              { maxDirectories: 1000 },
             ),
           ),
         ).toEqual([
@@ -640,19 +651,21 @@ describe.if(isSupportedPlatform)(
         const options = { cwd: project, depth: 3 }
 
         // The working directory, `a` and `near` are read, and no more.
-        expect(scanMandatoryDenyPathsSync(options, 3)).toMatchObject({
+        expect(
+          scanMandatoryDenyPathsSync(options, { maxDirectories: 3 }),
+        ).toMatchObject({
           found: [
             { holder: join(project, 'near'), name: '.git/config' },
             { holder: join(project, 'near'), name: '.git/hooks' },
           ],
           complete: false,
         })
-        expect(scanMandatoryDenyPathsSync(options, 4).complete).toBe(true)
+        expect(
+          scanMandatoryDenyPathsSync(options, { maxDirectories: 4 }).complete,
+        ).toBe(true)
 
         // The listing of the second level does not come back in time.
-        const scanning = beforeEachScanListing(async dir => {
-          if (dir !== project) await Bun.sleep(2000)
-        })
+        const scanning = holdScanListings(dir => dir !== project)
         try {
           const asked = performance.now()
           const scan = await scanMandatoryDenyPaths(options, { timeoutMs: 100 })
@@ -660,9 +673,169 @@ describe.if(isSupportedPlatform)(
           expect(scan.complete).toBe(false)
           expect(scan.found).toEqual([])
           expect(performance.now() - asked).toBeLessThan(1500)
+
+          // The next scan waits for the listings that are still out, and asks
+          // for none of them again: each holds a thread until it comes back.
+          const again = await scanMandatoryDenyPaths(options, {
+            timeoutMs: 100,
+          })
+
+          expect(again.complete).toBe(false)
+          expect(Object.fromEntries(scanning.listed)).toEqual({
+            [project]: 2,
+            [join(project, 'a')]: 1,
+            [join(project, 'near')]: 1,
+          })
+
+          // Once they have come back, a scan lists them anew.
+          await scanning.release()
+          const after = await scanMandatoryDenyPaths(options, {
+            timeoutMs: 100,
+          })
+
+          expect(after.complete).toBe(true)
+          expect(after.found.length).toBe(4)
+          expect(scanning.listed.get(join(project, 'near'))).toBe(2)
+        } finally {
+          await scanning.release()
+          scanning.restore()
+        }
+      })
+
+      it('finds the same where the file system lists names without their types', async () => {
+        const project = join(realpathSync(TEST_DIR), 'typeless')
+        mkdirSync(join(project, 'r/.git/modules/sub'), { recursive: true })
+        writeFileSync(join(project, 'r/.git/modules/sub/config'), '')
+        mkdirSync(join(project, 'r/.claude/commands'), { recursive: true })
+        writeFileSync(join(project, 'r/.bashrc'), '')
+        symlinkSync(join(project, 'r/.bashrc'), join(project, 'r/.zshrc'))
+        const options = { cwd: project, depth: 3 }
+        const typed = await scanMandatoryDenyPaths(options, {
+          timeoutMs: 10_000,
+        })
+        expect(typed.found.length).toBe(6)
+
+        const listing = listScanWithoutTypes()
+        try {
+          expect(
+            await scanMandatoryDenyPaths(options, { timeoutMs: 10_000 }),
+          ).toEqual(typed)
+        } finally {
+          listing.restore()
+        }
+      })
+
+      it("looks for submodules in the working directory's .git when that is a link to a directory", async () => {
+        // The layout Android's `repo` tool makes.
+        const base = join(realpathSync(TEST_DIR), 'linked-git')
+        const project = join(base, 'project')
+        mkdirSync(join(base, 'store/x.git/modules/sub/hooks'), {
+          recursive: true,
+        })
+        writeFileSync(join(base, 'store/x.git/modules/sub/config'), '')
+        mkdirSync(project)
+        symlinkSync(join(base, 'store/x.git'), join(project, '.git'))
+        const options = { cwd: project, depth: 3 }
+        const expected = {
+          found: [
+            { holder: join(project, '.git/modules/sub'), name: 'config' },
+            { holder: join(project, '.git/modules/sub'), name: 'hooks' },
+          ],
+          unlisted: [],
+          complete: true,
+        }
+
+        expect(
+          await scanMandatoryDenyPaths(options, { timeoutMs: 10_000 }),
+        ).toEqual(expected)
+        expect(
+          scanMandatoryDenyPathsSync(options, { maxDirectories: 100 }),
+        ).toEqual(expected)
+      })
+
+      it('says it did not see everything when a listing fails for a reason that is not the directory', async () => {
+        const project = join(realpathSync(TEST_DIR), 'passing-failure')
+        mkdirSync(join(project, 'near/.git'), { recursive: true })
+        mkdirSync(join(project, 'other'))
+        const scanning = beforeEachScanListing(dir => {
+          if (dir === join(project, 'other')) {
+            throw Object.assign(new Error('too many open files'), {
+              code: 'EMFILE',
+            })
+          }
+        })
+        try {
+          const scan = await scanMandatoryDenyPaths(
+            { cwd: project, depth: 3 },
+            { timeoutMs: 10_000 },
+          )
+
+          // Not denied whole: nothing says the directory cannot be read.
+          expect(scan.unlisted).toEqual([])
+          expect(scan.complete).toBe(false)
+          expect(scan.found.map(({ name }) => name)).toEqual([
+            '.git/config',
+            '.git/hooks',
+          ])
         } finally {
           scanning.restore()
         }
+      })
+
+      it('ends where it comes to a directory it must not list, and lists it not', () => {
+        const project = join(realpathSync(TEST_DIR), 'must-not-list')
+        mkdirSync(join(project, 'Documents/r/.git'), { recursive: true })
+        mkdirSync(join(project, 'near/.git'), { recursive: true })
+        const asked: string[] = []
+
+        const scan = scanMandatoryDenyPathsSync(
+          { cwd: project, depth: 3 },
+          {
+            maxDirectories: 100,
+            mustNotList: dir => {
+              asked.push(dir)
+              return dir === join(project, 'Documents')
+            },
+          },
+        )
+
+        expect(scan.complete).toBe(false)
+        // In the order the file system lists them, and no further. The
+        // working directory itself is not asked about.
+        expect(asked).not.toContain(project)
+        expect(asked.at(-1)).toBe(join(project, 'Documents'))
+        expect(asked.length).toBeLessThanOrEqual(2)
+        expect(
+          scanMandatoryDenyPathsSync(
+            { cwd: project, depth: 3 },
+            { maxDirectories: 100, maxMs: -1 },
+          ).complete,
+        ).toBe(false)
+      })
+
+      it('reads the modules of every repository from one budget', () => {
+        const gitDir = join(realpathSync(TEST_DIR), 'budget/.git')
+        const other = join(realpathSync(TEST_DIR), 'budget-none/.git')
+        mkdirSync(join(gitDir, 'modules/sub'), { recursive: true })
+        writeFileSync(join(gitDir, 'modules/sub/config'), '')
+        mkdirSync(other, { recursive: true })
+        const budget = { directories: 2 }
+
+        expect(submoduleRepositories(gitDir, budget)).toEqual({
+          repositories: [join(gitDir, 'modules/sub')],
+          unreadable: [],
+        })
+        // Nothing left: what is there is denied whole, and what is not there
+        // is not named.
+        expect(budget.directories).toBe(0)
+        expect(submoduleRepositories(gitDir, budget)).toEqual({
+          repositories: [],
+          unreadable: [join(gitDir, 'modules')],
+        })
+        expect(submoduleRepositories(other, budget)).toEqual({
+          repositories: [],
+          unreadable: [],
+        })
       })
 
       it.if(isLinux)(
@@ -1956,16 +2129,13 @@ describe.if(isSupportedPlatform)(
             mkdirSync(raceDir, { recursive: true })
             process.chdir(raceDir)
             // The first scan, B's, goes on until told to end.
-            let scanned = (): void => {}
-            const told = new Promise<void>(resolve => {
-              scanned = resolve
-            })
             let held = false
-            const scanning = beforeEachScanListing(async () => {
-              if (held) return
+            const scanning = holdScanListings(() => {
+              if (held) return false
               held = true
-              await told
+              return true
             })
+            const scanned = (): Promise<void> => scanning.release()
 
             try {
               const controller = new AbortController()
@@ -1995,8 +2165,11 @@ describe.if(isSupportedPlatform)(
                 expect(await wrappedB.catch((e: unknown) => e)).toBeInstanceOf(
                   Error,
                 )
+                // The listing B gave up on comes back, so that the wraps
+                // below do not wait for it.
+                await scanned()
               } else {
-                scanned()
+                void scanned()
                 spawnSync(await wrappedB, { shell: true, timeout: 10000 })
                 cleanupBwrapMountPoints()
               }
@@ -2017,7 +2190,7 @@ describe.if(isSupportedPlatform)(
               cleanupBwrapMountPoints()
               expect(existsSync('.bashrc')).toBe(false)
             } finally {
-              scanned()
+              await scanned()
               scanning.restore()
               process.chdir(TEST_DIR)
               rmSync(raceDir, { recursive: true, force: true })

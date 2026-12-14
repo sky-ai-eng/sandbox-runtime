@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
   wrapCommandWithSandboxMacOS,
@@ -50,6 +50,16 @@ function make(root: string, relative: string, content?: string): void {
   }
 }
 
+/**
+ * Four directories, one in the other, such that a `.git/hooks` in the last
+ * is longer below `root` than the 900 bytes a profile string carries, and
+ * shorter than the 1024 macOS takes for a path.
+ */
+function holderPastAProfileString(root: string): string {
+  const each = Math.floor((960 - Buffer.byteLength(root)) / 4) - 1
+  return ['w', 'x', 'y', 'z'].map(letter => letter.repeat(each)).join('/')
+}
+
 /** What one filter of a profile rule matches. */
 function filterTest(filter: string): (candidate: string) => boolean {
   const quoted = '("(?:[^"\\\\]|\\\\.)*")'
@@ -61,11 +71,15 @@ function filterTest(filter: string): (candidate: string) => boolean {
       : candidate => candidate === name || candidate.startsWith(`${name}/`)
   }
   const regex = new RegExp(
-    `^\\((?:require-all \\()?regex ${quoted}\\)(?: \\(vnode-type DIRECTORY\\)\\))?$`,
+    `^\\((?:require-all \\()?regex ${quoted}\\)(?: \\(vnode-type DIRECTORY\\)(?: \\(require-not \\(regex ${quoted}\\)\\))?\\))?$`,
   ).exec(filter)
   if (!regex) throw new Error(`unexpected filter: ${filter}`)
   const pattern = new RegExp(JSON.parse(regex[1]!) as string)
-  return candidate => pattern.test(candidate)
+  const except =
+    regex[2] === undefined
+      ? undefined
+      : new RegExp(JSON.parse(regex[2]) as string)
+  return candidate => pattern.test(candidate) && !except?.test(candidate)
 }
 
 /** The write section of the profile wrapped in `cwd`, by rule. */
@@ -426,7 +440,17 @@ describe.if(!isWindows)(
             '.git/modules/mid/modules/leaf',
             'a/b/c/d/e/f/.git',
           ],
-          no: ['a/b/c/d/e', 'a/b/c/d/e/f/src'],
+          // Nor what the scan would not have read: a node_modules, and
+          // what git makes and removes in a `.git`.
+          no: [
+            'a/b/c/d/e',
+            'a/b/c/d/e/f/src',
+            'r/.git/rebase-merge',
+            '.git/rebase-merge',
+            'node_modules',
+            'node_modules/dep',
+            'pkg/node_modules/dep',
+          ],
         })
       }
 
@@ -445,6 +469,45 @@ describe.if(!isWindows)(
 
         expectPatterns(writeRules(cwd))
       })
+
+      it('protects by pattern when a protected path has a name a profile cannot spell', () => {
+        // Each alone: a control character, which a profile string does not
+        // carry, and a path past the length sandbox-exec reads.
+        const long = holderPastAProfileString(cwd)
+        for (const holder of ['a\u0001b', long]) {
+          make(cwd, `${holder}/.git`)
+          make(cwd, 'r/.git')
+
+          const rules = writeRules(cwd)
+
+          expect({ holder, byPattern: rules.byPattern }).toEqual({
+            holder,
+            byPattern: true,
+          })
+          expectEach(rules.denied, {
+            yes: [`${holder}/.git/hooks/pre-commit`, 'r/.git/hooks/pre-commit'],
+            no: [],
+          })
+          rmSync(join(cwd, holder.split('/')[0]!), { recursive: true })
+          expect(writeRules(cwd).byPattern).toBe(false)
+        }
+      })
+
+      // Only a working directory at or above the home directory comes to
+      // one. The home directory's own listing is all that is read here.
+      it.if(existsSync(join(homedir(), 'Library')))(
+        'protects by pattern where it would have to list a folder that macOS asks the user about',
+        () => {
+          const home = realpathSync(homedir())
+          process.chdir(home)
+
+          expect(writeRules(home).byPattern).toBe(true)
+          // At a depth that reads the working directory alone it lists none.
+          expect(
+            writeRules(home, { mandatoryDenySearchDepth: 1 }).byPattern,
+          ).toBe(false)
+        },
+      )
 
       it('names what it found again at a depth that reads less', () => {
         for (let i = 0; i < 100; i++) make(cwd, `g${i}/sub/.git`)
@@ -744,6 +807,32 @@ describe.if(isMacOS)(
       expect(readFileSync(join(WORK, 'plain/file'), 'utf8')).toBe('x')
     })
 
+    it('starts, and still refuses a hook, where a repository has a name a profile cannot spell', () => {
+      const odd = 'a\u0001b'
+      const long = holderPastAProfileString(WORK)
+      make(WORK, `${odd}/.git/hooks/pre-commit`, ORIGINAL)
+      make(WORK, `${long}/.git/hooks/pre-commit`, ORIGINAL)
+
+      const started = run('echo ran')
+      const hooks = [
+        `"$(printf 'a\\001b')/.git/hooks/pre-commit"`,
+        `${long}/.git/hooks/pre-commit`,
+        'r/.git/hooks/pre-commit',
+      ].map(hook => run(`echo x > ${hook}`))
+
+      expect(started.stdout).toBe('ran\n')
+      expect(hooks.map(result => result.status === 0)).toEqual([
+        false,
+        false,
+        false,
+      ])
+      for (const holder of [odd, long, 'r']) {
+        expect(
+          readFileSync(join(WORK, holder, '.git/hooks/pre-commit'), 'utf8'),
+        ).toBe(ORIGINAL)
+      }
+    })
+
     it('protects by pattern where there is too much to scan', () => {
       floodPastMacScan(WORK)
       const moved = join(OUTSIDE, 'r')
@@ -766,6 +855,12 @@ describe.if(isMacOS)(
           'mv plain/sub/a/b/c/d plain/sub/a/b/c/e',
           'mv plain/file plain/file2',
           'rm plain/file2',
+          // What git makes and removes in a `.git`, and a node_modules.
+          'mkdir r/.git/rebase-merge',
+          'rmdir r/.git/rebase-merge',
+          'mkdir -p node_modules/dep/lib',
+          'mv node_modules/dep node_modules/dep2',
+          'rm -r node_modules',
           `cd r && ${COMMIT}`,
         ].join(' && '),
       )

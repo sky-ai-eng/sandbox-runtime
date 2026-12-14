@@ -115,7 +115,7 @@ A protected path that does not exist yet is blocked as well. bubblewrap covers i
 
 This applies to the names in the working directory, and to the `hooks` and `config` of each repository the scan finds. A repository with no `hooks` directory has an empty file in its place while a command runs. This stops `git init` from being run again there and a hook from being installed.
 
-The scan stops after ten seconds. It reads level by level, so what it has not read by then is the deepest part of the tree, and that part is not protected for the command. Past bubblewrap's argument limit the wrap fails instead. See [Large profiles](../platforms/linux.md#large-profiles).
+The scan stops after ten seconds. It reads level by level, so what it has not read by then is the deepest part of the tree, and that part is not protected for the command. The same holds for a folder whose listing fails for a reason other than its permissions, such as too many open files. Past bubblewrap's argument limit the wrap fails instead. See [Large profiles](../platforms/linux.md#large-profiles).
 
 ### Pinned directories
 
@@ -141,16 +141,18 @@ Each path the scan finds is written into the Seatbelt profile by name. A write t
 
 ### Where there is too much to name
 
-`sandbox-exec` starts more slowly the more rules a profile has, and the scan blocks the caller while it reads. So both have a limit. Past either one, the sandbox protects by pattern for that command instead, and logs a warning that says so:
+`sandbox-exec` starts more slowly the more rules a profile has, and the scan blocks the caller while it reads. So both have limits. Past any of them, the sandbox protects by pattern for that command instead, and logs a warning that says so:
 
-- The scan reads at most 3,000 folders.
+- The scan reads at most 3,000 folders, and takes at most half a second.
 - The paths it finds may take at most 600 profile rules. Repositories that sit side by side in one folder share rules, so 1,000 of them in one workspace folder fit. Repositories that each sit alone in their own folder take about seven rules each, so about 85 of them reach the limit.
+- A path it finds must be one the profile can spell: at most about 900 bytes long, with no control character in it.
+- The scan does not list `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Library`, or `/Volumes`. macOS asks the user before a program may list some of these, and the command may never go near them. So a working directory at or above the home directory is protected by pattern.
 
 By pattern, every protected name below the working directory is blocked at any depth, whether or not it exists. That costs what the names above gain:
 
 - `git clone` and `git init` into a subfolder fail, and so do `git submodule add`, `git submodule absorbgitdirs`, and a `git submodule update` that has to clone.
 - No `.git`, `.vscode`, `.idea`, `.claude/commands`, or `.claude/agents` directory can be made, renamed, or removed below the working directory. A `git checkout` that has to make `pkg/.claude/` fails.
-- Every folder at the levels the scan would have read is kept in place, whatever it holds, and so is every folder below a `.git/modules`. So `mv src/a src/b` fails, and `rm -rf build` removes the files and leaves the folders. Folders can still be made there, and files are not affected.
+- Every folder at the levels the scan would have read is kept in place, whatever it holds, and so is every folder below a `.git/modules`. So `mv src/a src/b` fails, and `rm -rf build` removes the files and leaves the folders. Folders can still be made there, and files are not affected. `node_modules` folders and the folders git keeps inside a `.git` are not kept in place, so `rm -rf node_modules` and `git rebase` work.
 - In a submodule's repository, a ref with a `hooks` or `config` part in its name, such as the branch `feature/config`, cannot be written. A `git fetch` there fails when the remote has such a branch.
 
 To get back to protection by name, run from a folder with fewer folders below it, or lower `mandatoryDenySearchDepth`. A lower depth reads less and leaves deeper repositories unprotected.

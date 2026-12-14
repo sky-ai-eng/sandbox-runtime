@@ -59,7 +59,10 @@ import type {
   SeclogonDisabledError,
 } from '../../src/sandbox/windows-sandbox-utils.js'
 import { withCapturedWarnings } from '../helpers/captured-warnings.js'
-import { beforeEachScanListing } from '../helpers/mandatory-scan.js'
+import {
+  beforeEachScanListing,
+  holdScanListings,
+} from '../helpers/mandatory-scan.js'
 import { isLinux, isWindows } from '../helpers/platform.js'
 import { spawnSync } from 'node:child_process'
 
@@ -3078,7 +3081,7 @@ describe.if(isLinux)('getFsReadConfig with glob patterns on Linux', () => {
     )
     const root = realPath(mkdtempSync(join(tmpdir(), 'glob-walk-scan-')))
     // The scan outlasts the abort.
-    const scanning = beforeEachScanListing(() => Bun.sleep(5000))
+    const scanning = holdScanListings()
 
     await SandboxManager.reset()
     await SandboxManager.initialize({
@@ -3101,6 +3104,7 @@ describe.if(isLinux)('getFsReadConfig with glob patterns on Linux', () => {
       // Given up at the abort, not when the listing came back.
       expect(performance.now() - asked).toBeLessThan(2000)
     } finally {
+      await scanning.release()
       scanning.restore()
       await SandboxManager.reset()
       rmSync(root, { recursive: true, force: true })

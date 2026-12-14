@@ -1,5 +1,6 @@
 import { quote } from '../utils/shell-quote.js'
 import { spawn } from 'child_process'
+import { homedir } from 'os'
 import * as path from 'path'
 import { logForDebugging } from '../utils/debug.js'
 import { whichSync } from '../utils/which.js'
@@ -897,6 +898,12 @@ function directoryFilter(regex: string): string {
  * 100 ms. Past any of the three, the patterns stand in.
  */
 const FOUND_SCAN_MAX_DIRECTORIES = 3_000
+/**
+ * How long the scan may take: the wrap is synchronous, so the caller waits.
+ * 3000 directories take about 90 ms on a local disk; a slow file system
+ * comes to this first.
+ */
+const FOUND_SCAN_MAX_MS = 500
 const FOUND_MAX_FILTERS = 600
 const FOUND_MAX_FILTER_BYTES = 128 * 1024
 
@@ -946,26 +953,73 @@ function foundMandatoryDenies(
       allowGitmodules,
       allowIdeDirectories,
     },
-    FOUND_SCAN_MAX_DIRECTORIES,
+    {
+      maxDirectories: FOUND_SCAN_MAX_DIRECTORIES,
+      maxMs: FOUND_SCAN_MAX_MS,
+      mustNotList: promptsWhenListed(),
+    },
   )
-  const denies = scan.complete ? groupFoundPaths(scan) : undefined
-  const size = denies && foundFilterSize(denies)
-  if (
-    size !== undefined &&
-    size.filters <= FOUND_MAX_FILTERS &&
-    size.bytes <= FOUND_MAX_FILTER_BYTES
-  ) {
-    return denies
+  let reason: string
+  if (!scan.complete) {
+    reason = `The first ${depth} levels of the working directory hold more than ${FOUND_SCAN_MAX_DIRECTORIES} directories, took more than ${FOUND_SCAN_MAX_MS} ms to read, or reach a folder that macOS asks the user about`
+  } else if (!canName(scan)) {
+    reason =
+      'A protected path below the working directory has a name that a profile cannot spell (too long, or with a control character)'
+  } else {
+    const denies = groupFoundPaths(scan)
+    const size = foundFilterSize(denies)
+    if (
+      size.filters <= FOUND_MAX_FILTERS &&
+      size.bytes <= FOUND_MAX_FILTER_BYTES
+    ) {
+      return denies
+    }
+    reason = `The protected paths below the working directory take ${size.filters} profile filters of ${size.bytes} bytes, more than ${FOUND_MAX_FILTERS} or ${FOUND_MAX_FILTER_BYTES}`
   }
   logForDebugging(
-    `[Sandbox macOS] ${
-      size === undefined
-        ? `More than ${FOUND_SCAN_MAX_DIRECTORIES} directories in the first ${depth} levels of the working directory`
-        : `The protected paths below the working directory take ${size.filters} profile filters of ${size.bytes} bytes, more than ${FOUND_MAX_FILTERS} or ${FOUND_MAX_FILTER_BYTES}`
-    }: protecting by pattern instead, under which no repository can be made below the working directory and no directory at those levels renamed. A lower mandatoryDenySearchDepth reads fewer levels and leaves the deeper paths unprotected.`,
+    `[Sandbox macOS] ${reason}: protecting by pattern instead, under which no repository can be made below the working directory and no directory at those levels renamed or removed. A lower mandatoryDenySearchDepth reads fewer levels and leaves the deeper paths unprotected.`,
     { level: 'warn' },
   )
   return undefined
+}
+
+/**
+ * The folders whose listing makes macOS ask the user whether this process
+ * may see them (Desktop, Documents and Downloads, and what is on a removable
+ * or network volume), or lists what the user keeps for other applications
+ * (Library). The command being wrapped may never go near them, so the scan
+ * does not either: it ends where it would have to, and the patterns stand
+ * in. Only a working directory at or above the home directory comes to one.
+ */
+function promptsWhenListed(): (dir: string) => boolean {
+  const home = normalizePathForSandbox(homedir(), { literal: true })
+  const folders = new Set([
+    ...['Desktop', 'Documents', 'Downloads', 'Library'].map(name =>
+      path.join(home, name),
+    ),
+    '/Volumes',
+    '/Network',
+  ])
+  return dir => folders.has(dir)
+}
+
+/**
+ * Whether a profile can spell every path of `scan`. A string of a profile
+ * has a length limit, past which sandbox-exec starts nothing; and
+ * {@link escapePath} writes a control character as an escape that Seatbelt
+ * does not read back, so the filter would match nothing. U+FFFD is in a name
+ * that was not text, and spells another file or none. THREAT: a sandboxed
+ * command chooses the names below the working directory.
+ */
+function canName(scan: MandatoryDenyScan): boolean {
+  const nameable = (literalPath: string): boolean =>
+    // eslint-disable-next-line no-control-regex
+    !/[\u0000-\u001f�]/.test(literalPath) &&
+    Buffer.byteLength(escapePath(literalPath)) <= SBPL_STRING_MAX_BYTES
+  return (
+    scan.unlisted.every(nameable) &&
+    scan.found.every(({ holder, name }) => nameable(path.join(holder, name)))
+  )
 }
 
 /** A scan's result as entries and {@link LiteralDenyGroup}s. */
@@ -1075,7 +1129,16 @@ function everyHolderLevelFilters(maxDepth: number): string[] {
   for (let level = 1; level < maxDepth; level++) {
     levels = levels === '' ? '/[^/]+' : `/[^/]+(${levels})?`
   }
-  if (levels !== '') filters.push(directoryFilter(`${prefix}${levels}$`))
+  if (levels !== '') {
+    // Not what the scan would not have read either: a `node_modules`, and
+    // what is in a `.git`, where git makes and removes directories of its
+    // own (`rebase-merge`). The `.git` itself, its `hooks` and its `modules`
+    // are kept in place by the patterns and the filter above.
+    const unread = `${prefix}/(.*/)?(${escapeRegexLiteral('.git')}|node_modules)(/.*)?$`
+    filters.push(
+      `(require-all (regex ${escapePath(`${prefix}${levels}$`)}) (vnode-type DIRECTORY) (require-not (regex ${escapePath(unread)})))`,
+    )
+  }
   return filters
 }
 

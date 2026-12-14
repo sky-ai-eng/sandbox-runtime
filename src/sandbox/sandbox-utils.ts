@@ -137,6 +137,33 @@ function unlistedStandIn(unlisted: string): string | undefined {
   return undefined
 }
 
+/**
+ * What kind of thing the entry `entry` of `dir` is. Some file systems list
+ * names without a type (some NFS and FUSE mounts, XFS with ftype=0), and
+ * every `is…()` of such an entry answers false: taken at its word, a
+ * repository would be passed over. So an entry with no type is asked for
+ * one, at the cost of a call; a link is `other`, since none is followed.
+ */
+function kindOf(entry: fs.Dirent, dir: string): 'file' | 'directory' | 'other' {
+  if (entry.isDirectory()) return 'directory'
+  if (entry.isFile()) return 'file'
+  if (
+    entry.isSymbolicLink() ||
+    entry.isFIFO() ||
+    entry.isSocket() ||
+    entry.isCharacterDevice() ||
+    entry.isBlockDevice()
+  ) {
+    return 'other'
+  }
+  try {
+    const stat = fs.lstatSync(path.join(dir, entry.name))
+    return stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'other'
+  } catch {
+    return 'other'
+  }
+}
+
 /** Whether this process can look at what is in `dir`. */
 function canEnter(dir: string): boolean {
   try {
@@ -166,7 +193,12 @@ function canEnter(dir: string): boolean {
  * repository, since a directory on the way to one (`libs` of `libs/lib`) is
  * the command's to write a config into.
  */
-export function submoduleRepositories(gitDir: string): {
+export function submoduleRepositories(
+  gitDir: string,
+  budget: { directories: number } = {
+    directories: SUBMODULE_WALK_MAX_DIRECTORIES,
+  },
+): {
   repositories: string[]
   unreadable: string[]
 } {
@@ -174,11 +206,20 @@ export function submoduleRepositories(gitDir: string): {
   const whole = { repositories: [], unreadable: [modulesDir] }
   const repositories: string[] = []
   const unreadable: string[] = []
+  // Nothing left to read with: denied whole, if it is there to deny.
+  if (budget.directories <= 0) {
+    try {
+      return fs.statSync(modulesDir).isDirectory()
+        ? whole
+        : { repositories, unreadable }
+    } catch {
+      return { repositories, unreadable }
+    }
+  }
   // A `modules` directory is never a repository itself; what is below it may be.
   const pending = [{ dir: modulesDir, modules: true }]
-  let read = 0
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    if (++read > SUBMODULE_WALK_MAX_DIRECTORIES) return whole
+    if (--budget.directories < 0) return whole
     const { dir, modules } = next
     let entries: fs.Dirent[]
     try {
@@ -190,15 +231,19 @@ export function submoduleRepositories(gitDir: string): {
       }
       continue
     }
+    const kinds = entries.map(entry => kindOf(entry, dir))
     const repository =
       !modules &&
-      entries.some(entry => !entry.isDirectory() && entry.name === 'config')
+      entries.some(
+        (entry, index) =>
+          kinds[index] !== 'directory' && entry.name === 'config',
+      )
     if (repository) {
       repositories.push(dir)
       if (repositories.length > SUBMODULE_WALK_MAX_REPOSITORIES) return whole
     }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue
+    for (const [index, entry] of entries.entries()) {
+      if (kinds[index] !== 'directory') continue
       if (repository && REPOSITORY_CONTENTS.has(entry.name)) continue
       pending.push({
         dir: path.join(dir, entry.name),
@@ -252,8 +297,8 @@ function mandatoryDenyScanner({
   allowGitmodules = false,
   allowIdeDirectories = false,
 }: MandatoryDenyScanOptions): {
-  visit(dir: string, entries: fs.Dirent[] | unknown): string[]
-  finish(complete: boolean): MandatoryDenyScan
+  visit(dir: string, entries: fs.Dirent[] | unknown, next: string[]): void
+  finish(complete: boolean, submodules?: boolean): MandatoryDenyScan
 } {
   // Names are compared without case: a repository on a filesystem that
   // ignores case is one to git however its `.git` is spelled. What is denied
@@ -267,7 +312,12 @@ function mandatoryDenyScanner({
   const repositoryNames = ['hooks', ...(allowGitConfig ? [] : ['config'])]
   const found: FoundMandatoryDenyPath[] = []
   const unlisted: string[] = []
-  const gitDirs: string[] = []
+  // The working directory's own is looked into whatever the scan saw of it:
+  // it may be a link to a directory, which the rest of the mandatory denies
+  // take for a repository too, and the scan may have stopped before it.
+  const gitDirs = new Set([path.join(cwd, '.git')])
+  // A listing failed for a reason that says nothing of the directory.
+  let failed = false
 
   /** The directory `names` spells below `dir`, as it is on disk, if there. */
   const directoryBelow = (
@@ -283,10 +333,11 @@ function mandatoryDenyScanner({
       } catch {
         return undefined
       }
+      const holder = at
       const entry = entries.find(
         candidate =>
-          candidate.isDirectory() &&
-          normalizeCaseForComparison(candidate.name) === name,
+          normalizeCaseForComparison(candidate.name) === name &&
+          kindOf(candidate, holder) === 'directory',
       )
       if (entry === undefined) return undefined
       spelled.push(entry.name)
@@ -296,11 +347,14 @@ function mandatoryDenyScanner({
   }
 
   return {
-    visit(dir, entries) {
+    visit(dir, entries, next) {
       // What can be listed and not entered is as little known: nothing in it
       // can be looked at, and on Linux nothing in it can be mounted over.
       if (!Array.isArray(entries) || !canEnter(dir)) {
-        if (Array.isArray(entries) || !isAbsenceErrno(entries)) {
+        const code = Array.isArray(entries)
+          ? 'EACCES'
+          : (entries as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'EACCES' || code === 'EPERM') {
           const denied = unlistedStandIn(dir)
           // Never the directory above the working directory.
           if (
@@ -309,24 +363,30 @@ function mandatoryDenyScanner({
           ) {
             unlisted.push(denied)
           }
+        } else if (!isAbsenceErrno(entries)) {
+          // Too many open files, an I/O error: what is in the directory is
+          // not known, and it is not the directory's doing. Denying it whole
+          // would make a working directory read-only for a passing reason,
+          // so the scan says it did not see everything instead.
+          failed = true
         }
-        return []
+        return
       }
-      const next: string[] = []
       for (const entry of entries as fs.Dirent[]) {
         const name = normalizeCaseForComparison(entry.name)
+        const kind = kindOf(entry, dir)
         // A link is not followed, and one at a protected name is not found.
-        if (entry.isFile() && files.has(name)) {
+        if (kind === 'file' && files.has(name)) {
           found.push({ holder: dir, name: entry.name })
         }
-        if (!entry.isDirectory()) continue
+        if (kind !== 'directory') continue
         const at = path.join(dir, entry.name)
         if (name === '.git') {
           // A `.git` that is a file, a worktree's or a submodule's, holds
           // nothing. One that is a directory is taken for a repository
           // whatever it holds: its hooks are denied before there are any,
           // and nothing in it decides whether the next scan sees it.
-          gitDirs.push(at)
+          gitDirs.add(at)
           for (const leaf of repositoryNames) {
             found.push({ holder: dir, name: `${entry.name}/${leaf}` })
           }
@@ -346,16 +406,20 @@ function mandatoryDenyScanner({
         // is as large as the rest of a tree together.
         if (!whole && name !== 'node_modules') next.push(at)
       }
-      return next
     },
-    finish(complete) {
+    finish(complete, submodules = true) {
       // Not bounded by the depth, which bounds how much of the tree is read:
-      // this reads only below each repository's `modules`, within limits of
-      // its own, and a submodule's repository lies three levels below its
-      // superproject's .git, or more.
-      for (const gitDir of gitDirs) {
-        const { repositories, unreadable } = submoduleRepositories(gitDir)
-        unlisted.push(...unreadable)
+      // this reads only below each repository's `modules`, and a submodule's
+      // repository lies three levels below its superproject's .git, or more.
+      // One budget for them all: a command can leave any number of `.git`
+      // directories, each with a `modules` to read.
+      const budget = { directories: SUBMODULE_WALK_MAX_DIRECTORIES }
+      for (const gitDir of submodules ? gitDirs : []) {
+        const { repositories, unreadable } = submoduleRepositories(
+          gitDir,
+          budget,
+        )
+        for (const dir of unreadable) unlisted.push(dir)
         for (const repository of repositories) {
           for (const leaf of repositoryNames) {
             found.push({ holder: repository, name: leaf })
@@ -367,7 +431,11 @@ function mandatoryDenyScanner({
       const byPath = (a: string, b: string): number =>
         a < b ? -1 : a > b ? 1 : 0
       found.sort((a, b) => byPath(a.holder, b.holder) || byPath(a.name, b.name))
-      return { found, unlisted: [...new Set(unlisted)].sort(byPath), complete }
+      return {
+        found,
+        unlisted: [...new Set(unlisted)].sort(byPath),
+        complete: complete && !failed,
+      }
     },
   }
 }
@@ -416,24 +484,29 @@ export async function scanMandatoryDenyPaths(
       for (let from = 0; from < level.length; from += SCAN_READS_AT_ONCE) {
         signal?.throwIfAborted()
         const dirs = level.slice(from, from + SCAN_READS_AT_ONCE)
-        const listings = await Promise.race([
-          Promise.all(
-            dirs.map(dir =>
-              fs.promises
-                .readdir(dir, { withFileTypes: true })
-                .catch((error: unknown) => error),
-            ),
-          ),
-          stopped,
-        ])
+        const reads = dirs.map(listForScan)
+        const listings = await Promise.race([Promise.all(reads), stopped])
         if (listings === STOPPED) {
+          // A listing cannot be called off, and each one still out holds a
+          // thread of the pool every file call of this process shares. The
+          // next scan waits for these instead of asking again, so a
+          // directory that never answers costs one thread, not one a scan.
+          for (const [index, dir] of dirs.entries()) {
+            const read = reads[index]!
+            abandonedListings.set(dir, read)
+            void read.finally(() => {
+              if (abandonedListings.get(dir) === read) {
+                abandonedListings.delete(dir)
+              }
+            })
+          }
           // Stopped by the caller, it found nothing: the caller must not be
           // handed a command without the denies it would have found.
           signal?.throwIfAborted()
           return scanner.finish(false)
         }
         for (const [index, dir] of dirs.entries()) {
-          next.push(...scanner.visit(dir, listings[index]))
+          scanner.visit(dir, listings[index], next)
         }
       }
       level = next
@@ -447,29 +520,70 @@ export async function scanMandatoryDenyPaths(
 }
 
 /**
+ * The listings a scan gave up waiting for that have not come back, by
+ * directory. See {@link scanMandatoryDenyPaths}.
+ */
+const abandonedListings = new Map<string, Promise<fs.Dirent[] | unknown>>()
+
+/** The entries of `dir`, or the error that listing it gave. */
+function listForScan(dir: string): Promise<fs.Dirent[] | unknown> {
+  return (
+    abandonedListings.get(dir) ??
+    fs.promises
+      .readdir(dir, { withFileTypes: true })
+      .catch((error: unknown) => error)
+  )
+}
+
+/** The bounds of a {@link scanMandatoryDenyPathsSync}. */
+export interface MandatoryDenyScanLimits {
+  /** How many directories are listed. */
+  maxDirectories: number
+  /** How long the listing may take in all, checked between listings. */
+  maxMs?: number
+  /**
+   * Directories below the working directory that must not be listed. Coming
+   * to one ends the scan, since what is in it is then not known.
+   */
+  mustNotList?: (dir: string) => boolean
+}
+
+/**
  * {@link scanMandatoryDenyPaths} for a caller that cannot wait (the macOS
  * wrap is synchronous). It blocks, so it is bounded by how many directories
- * it reads, not by time: past `maxDirectories` it returns `complete: false`,
- * and the caller must not use what was found as if it were everything.
+ * it reads and by time: past either it returns `complete: false`, having
+ * looked for no submodule, and the caller must not use what was found as if
+ * it were everything.
+ *
+ * The time is checked between listings. One listing that does not come back
+ * (a network mount that has stopped answering) blocks the caller for as long.
  */
 export function scanMandatoryDenyPathsSync(
   options: MandatoryDenyScanOptions,
-  maxDirectories: number,
+  { maxDirectories, maxMs = Infinity, mustNotList }: MandatoryDenyScanLimits,
 ): MandatoryDenyScan {
   const scanner = mandatoryDenyScanner(options)
+  const deadline = performance.now() + maxMs
   let read = 0
   let level = [options.cwd]
   for (let depth = 0; depth < options.depth && level.length > 0; depth++) {
     const next: string[] = []
     for (const dir of level) {
-      if (++read > maxDirectories) return scanner.finish(false)
+      if (
+        ++read > maxDirectories ||
+        performance.now() > deadline ||
+        // The working directory is the caller's own to list.
+        (depth > 0 && mustNotList?.(dir))
+      ) {
+        return scanner.finish(false, false)
+      }
       let entries: fs.Dirent[] | unknown
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true })
       } catch (error) {
         entries = error
       }
-      next.push(...scanner.visit(dir, entries))
+      scanner.visit(dir, entries, next)
     }
     level = next
   }

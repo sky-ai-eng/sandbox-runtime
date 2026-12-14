@@ -525,7 +525,7 @@ async function linuxGetMandatoryDenyPaths(
     )
   }
   // A read-only bind also keeps the command from giving the mode back.
-  denyPaths.push(...scan.unlisted)
+  for (const dir of scan.unlisted) denyPaths.push(dir)
   for (const { holder, name } of scan.found) {
     denyPaths.push(path.join(holder, name))
   }
