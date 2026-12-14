@@ -2556,16 +2556,44 @@ function getMandatoryDenySearchDepth(): number {
   return config?.mandatoryDenySearchDepth ?? 3
 }
 
-function getAllowGitConfig(): boolean {
-  return config?.filesystem?.allowGitConfig ?? false
+type ProtectionLift =
+  | 'allowGitConfig'
+  | 'allowGitmodules'
+  | 'allowIdeDirectories'
+
+/**
+ * Whether `option` lifts its write protection for one wrap. A per-call value
+ * replaces the session's, `false` included, so a command can be given back a
+ * protection the session lifts. Neither config is validated here, and only
+ * `true` lifts: a `'false'` or `null` from a caller that built its config
+ * from JSON keeps the protection.
+ */
+function liftsProtection(
+  option: ProtectionLift,
+  customConfig?: Partial<SandboxRuntimeConfig>,
+): boolean {
+  const perCall: unknown = customConfig?.filesystem?.[option]
+  const value: unknown =
+    perCall !== undefined ? perCall : config?.filesystem?.[option]
+  return value === true
 }
 
-function getAllowGitmodules(): boolean {
-  return config?.filesystem?.allowGitmodules ?? false
+function getAllowGitConfig(
+  customConfig?: Partial<SandboxRuntimeConfig>,
+): boolean {
+  return liftsProtection('allowGitConfig', customConfig)
 }
 
-function getAllowIdeDirectories(): boolean {
-  return config?.filesystem?.allowIdeDirectories ?? false
+function getAllowGitmodules(
+  customConfig?: Partial<SandboxRuntimeConfig>,
+): boolean {
+  return liftsProtection('allowGitmodules', customConfig)
+}
+
+function getAllowIdeDirectories(
+  customConfig?: Partial<SandboxRuntimeConfig>,
+): boolean {
+  return liftsProtection('allowIdeDirectories', customConfig)
 }
 
 /**
@@ -3019,9 +3047,9 @@ async function wrapWithSandboxOnce(
         allowMachLookup: getAllowMachLookup(),
         ignoreViolations: getIgnoreViolations(),
         allowPty,
-        allowGitConfig: getAllowGitConfig(),
-        allowGitmodules: getAllowGitmodules(),
-        allowIdeDirectories: getAllowIdeDirectories(),
+        allowGitConfig: getAllowGitConfig(customConfig),
+        allowGitmodules: getAllowGitmodules(customConfig),
+        allowIdeDirectories: getAllowIdeDirectories(customConfig),
         gitSafeDirectories,
         enableWeakerNetworkIsolation: getEnableWeakerNetworkIsolation(),
         allowAppleEvents: getAllowAppleEvents(),
@@ -3061,9 +3089,9 @@ async function wrapWithSandboxOnce(
         binShell,
         ripgrepConfig: getRipgrepConfig(),
         mandatoryDenySearchDepth: getMandatoryDenySearchDepth(),
-        allowGitConfig: getAllowGitConfig(),
-        allowGitmodules: getAllowGitmodules(),
-        allowIdeDirectories: getAllowIdeDirectories(),
+        allowGitConfig: getAllowGitConfig(customConfig),
+        allowGitmodules: getAllowGitmodules(customConfig),
+        allowIdeDirectories: getAllowIdeDirectories(customConfig),
         gitSafeDirectories,
         seccompConfig: getSeccompConfig(),
         bwrapPath: config?.bwrapPath,
