@@ -2,7 +2,7 @@
 
 Rules for agents and people changing this repository. `CLAUDE.md` is a link to this file. The repository is public: commit no secrets and nothing specific to one deployment.
 
-[docs/contributors/development.md](docs/contributors/development.md) covers building and testing. [CONTRIBUTING.md](CONTRIBUTING.md) covers commits, pull requests, and releases.
+[docs/contributors/development.md](docs/contributors/development.md) covers building and testing. [CONTRIBUTING.md](CONTRIBUTING.md) covers issues, commits, pull requests, and releases.
 
 ## What the sandbox is for
 
@@ -33,7 +33,7 @@ These are the product. A caller's settings file, the `srt` flags, and the librar
 
 - **Comments say why.** They do not restate the code, and they describe what ships in this commit, never how it got there: no "formerly", no "renamed from". History goes in the commit message and the pull request.
 - **A security check names its threat.** A comment marked `THREAT:` says what a sandboxed command could do without the check.
-- **No ticket ids in comments**, with one exception. Work knowingly left undone is marked where it is missing, as `// TODO(SRT-12): <what is missing>`. The ticket must already exist and describe that gap. Otherwise, do the work now or ask.
+- **No issue numbers in comments**, with one exception. Work knowingly left undone is marked where it is missing, as `// TODO(#25): <what is missing>`. The GitHub issue must already exist and describe that gap. Otherwise, do the work now or ask.
 - **Measure before claiming.** A cost or a limit stated in a comment, a doc, or a pull request is one you measured, with the platform named.
 
 ## Tests
@@ -44,6 +44,6 @@ These are the product. A caller's settings file, the `srt` flags, and the librar
 
 ## Prose
 
-Say what you mean. When a literal phrase is available, use it in place of a metaphor: "a parameter worth varying", not "a dial worth turning". Every list takes the serial comma.
+Say what you mean. When a literal phrase is available, use it in place of a metaphor: "we should vary the parameter", not "a dial worth turning". Every list takes the serial comma.
 
 Each docs tree has one reader: `docs/users/` for people who run `srt` or call the library, `docs/platforms/` and `docs/security/` for people judging what it does on their system, and `docs/contributors/` for people changing the code. Keep what a reader acts on: commands, values, consequences, and the exact errors they will search for.

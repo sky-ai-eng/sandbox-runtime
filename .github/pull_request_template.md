@@ -1,9 +1,9 @@
 <!--
 TITLE (set the PR title, not here) — conventional-commit format:
-  Ticketed:    type(scope): imperative summary (SRT-NNN)
-               e.g. fix(macos): deny writes to a submodule's hooks (SRT-1)
-  Unticketed:  type(scope): imperative summary        (no ticket suffix)
-               e.g. fix(proxy): flush a tunnel's queued bytes before closing it
+  type(scope): imperative summary
+  e.g. fix(proxy): flush a tunnel's queued bytes before closing it
+  No issue number in the title: the footer names the issue, and GitHub adds
+  the pull request's own number when it squashes.
   Types: feat · fix · perf · refactor · ci · docs · chore · test
          Pull requests are squashed, so the title becomes the commit.
          Only feat and fix cause a release and appear in the changelog. A
@@ -20,7 +20,7 @@ PR in the same body.
 ## Problem
 
 <!--
-Why this change exists, for a reviewer who has NOT read the ticket. A few
+Why this change exists, for a reviewer who has NOT read the issue. A few
 sentences: the symptom, the root cause, and how much it affects only when
 that changes how carefully this should be reviewed. If it's security-adjacent, say
 plainly whether it's an actual hole in the sandbox or defense-in-depth /
@@ -94,9 +94,10 @@ don't, delete the rest:
 
 <!--
 FOOTER — keep exactly ONE of the two lines below:
-  • Ticketed:   the Resolves line (fix the ID + URL)
-  • Unticketed: the literal word "Unticketed"
+  • For an issue: the Resolves line with the issue's number. Merging the
+    pull request closes the issue. Use "Part of #NNN" when it should stay open.
+  • For none:     the literal words "No issue"
 -->
 
-Resolves [SRT-NNN](https://linear.app/sky-ai-eng/issue/SRT-NNN)
-Unticketed
+Resolves #NNN
+No issue
