@@ -106,6 +106,7 @@ struct proc {
     dev_t tdev;
     int stat;
     int nice;
+    int jobc;
     struct timeval start;
     char comm[MAXCOMLEN + 1];
 
@@ -159,6 +160,7 @@ static void load_procs(void) {
         p->ruid = k->kp_eproc.e_pcred.p_ruid;
         p->rgid = k->kp_eproc.e_pcred.p_rgid;
         p->tdev = k->kp_eproc.e_tdev;
+        p->jobc = k->kp_eproc.e_jobc;
         p->stat = k->kp_proc.p_stat;
         p->nice = k->kp_proc.p_nice;
         p->start = k->kp_proc.p_starttime;
@@ -473,12 +475,13 @@ static void add_format(const char *arg, int *bad) {
         while (*cp && *cp != ',' && *cp != ' ' && *cp != '\t' && *cp != '=') cp++;
         char *header = NULL;
         if (*cp == '=') {
+            /* As in macOS ps, a header ends where the next keyword starts:
+             * at a comma, space, or tab. */
             *cp++ = '\0';
             header = cp;
-            cp += strlen(cp);
-        } else if (*cp) {
-            *cp++ = '\0';
+            while (*cp && *cp != ',' && *cp != ' ' && *cp != '\t') cp++;
         }
+        if (*cp) *cp++ = '\0';
         const struct keyword *kw = find_keyword(word);
         if (!kw) {
             fprintf(stderr, "%s: %s: keyword not found\n", progname, word);
@@ -555,8 +558,9 @@ static const char *cell(struct proc *p, const struct keyword *kw) {
     case K_PPID: snprintf(tmp, sizeof tmp, "%d", p->ppid); return tmp;
     case K_PGID: snprintf(tmp, sizeof tmp, "%d", p->pgid); return tmp;
     case K_TPGID: snprintf(tmp, sizeof tmp, "%d", p->tpgid); return tmp;
-    /* macOS ps prints 0 for both. */
-    case K_SESS: case K_JOBC: return "0";
+    /* The kernel gives no session address, so macOS ps prints 0. */
+    case K_SESS: return "0";
+    case K_JOBC: snprintf(tmp, sizeof tmp, "%d", p->jobc); return tmp;
     case K_UID: snprintf(tmp, sizeof tmp, "%u", (unsigned)p->uid); return tmp;
     case K_RUID: snprintf(tmp, sizeof tmp, "%u", (unsigned)p->ruid); return tmp;
     case K_USER: return user_name(p->uid);
@@ -892,7 +896,7 @@ static int ps_main(int argc, char **argv) {
         fputc('\n', stdout);
     }
     /* Like macOS ps, a selection that matches nothing exits 1. */
-    return nsel ? 0 : 1;
+    return nsel && !bad_kw ? 0 : 1;
 }
 
 /* ---------------------------------------------------------------- */

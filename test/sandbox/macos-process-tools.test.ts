@@ -95,6 +95,17 @@ describe.if(isMacOS)('macOS process tools', () => {
     )
   })
 
+  it('ends an -o header at the next comma or space, as macOS ps does', () => {
+    for (const format of [
+      'pid=,ppid=,comm=',
+      'pid,comm=NAME,ppid',
+      'comm=,pid',
+    ]) {
+      const args = ['-o', format, '-p', String(plain.pid)]
+      expect(tool('ps', args).stdout).toBe(real(args).stdout)
+    }
+  })
+
   it('prints the header of ps aux as macOS ps does', () => {
     expect(words(tool('ps', ['aux']).stdout.split('\n')[0])).toEqual(
       words(real(['aux']).stdout.split('\n')[0]),
@@ -112,6 +123,11 @@ describe.if(isMacOS)('macOS process tools', () => {
     const keyword = tool('ps', ['-o', 'nosuch'])
     expect(keyword.status).toBe(1)
     expect(keyword.stderr).toContain('ps: nosuch: keyword not found')
+
+    // As macOS ps does, it prints the columns it knows and exits 1.
+    const mixed = tool('ps', ['-o', 'pid,nosuch', '-p', String(plain.pid)])
+    expect(mixed.status).toBe(1)
+    expect(mixed.stdout.trim().split('\n')[0]?.trim()).toBe('PID')
 
     const option = tool('ps', ['-M'])
     expect(option.status).toBe(1)
