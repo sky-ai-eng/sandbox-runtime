@@ -38,8 +38,9 @@ npm run format
 
 ## Native helpers
 
-The release workflow builds all three and bundles them into the published package.
+The release workflow builds all four and bundles them into the published package.
 
 - **Seccomp filter and loader:** `npm run build:seccomp` (Linux only; needs `gcc` and `libseccomp-dev`). CI runs it before tests on each Linux architecture.
 - **JVM proxy agent:** `npm run build:java-agent` (needs a JDK 17 or later).
+- **macOS process tools:** `npm run build:macos-process-tools` (macOS only; needs Xcode's command line tools). CI runs it before tests on each macOS architecture.
 - **Windows helper:** `npm run build:srt-win` (needs the Rust toolchain `rust-toolchain.toml` names).

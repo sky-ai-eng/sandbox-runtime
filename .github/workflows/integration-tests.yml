@@ -441,6 +441,10 @@ jobs:
         if: matrix.os != 'windows'
         run: npm run build:java-agent
 
+      - name: Build process tools (macOS)
+        if: matrix.os == 'macos'
+        run: npm run build:macos-process-tools
+
       - name: Build project
         if: matrix.os != 'windows'
         run: npm run build

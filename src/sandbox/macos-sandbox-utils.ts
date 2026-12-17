@@ -5,6 +5,7 @@ import * as path from 'path'
 import { logForDebugging } from '../utils/debug.js'
 import { whichSync } from '../utils/which.js'
 import { buildJavaToolOptions } from './java-proxy-agent.js'
+import { pathWithProcessTools } from './macos-process-tools.js'
 import {
   normalizePathForSandbox,
   generateProxyEnvVars,
@@ -66,6 +67,12 @@ export interface MacOSSandboxParams {
   allowMachLookup?: string[]
   readConfig: FsReadRestrictionConfig | undefined
   writeConfig: FsWriteRestrictionConfig | undefined
+  /**
+   * The directory of the ps, pgrep, pkill, and killall that replace macOS's
+   * own, which do not run in a sandbox (see macos-process-tools.ts). Put
+   * first on the command's PATH.
+   */
+  processToolsDir?: string
   /** Environment variable names to unset for the sandboxed child (env -u) */
   unsetEnvVars?: string[]
   /** Environment variables to set for the sandboxed child (env NAME=VALUE) */
@@ -1872,6 +1879,7 @@ export function wrapCommandWithSandboxMacOS(
     proxyAuthToken,
     caCertPath,
     javaAgentJarPath,
+    processToolsDir,
     allowUnixSockets,
     allowAllUnixSockets,
     allowLocalBinding,
@@ -2006,6 +2014,17 @@ export function wrapCommandWithSandboxMacOS(
   })
   if (javaToolOptions !== undefined) {
     proxyEnvArgs.push(`JAVA_TOOL_OPTIONS=${javaToolOptions}`)
+  }
+
+  // env applies its assignments in order, so this one, after setEnvArgs,
+  // wins; it keeps a PATH the caller set, after the tools.
+  if (processToolsDir) {
+    const inherited =
+      setEnvVars?.PATH ??
+      (unsetEnvVars?.includes('PATH') ? undefined : process.env.PATH)
+    proxyEnvArgs.push(
+      `PATH=${pathWithProcessTools(processToolsDir, inherited)}`,
+    )
   }
 
   // safe.directory (dubious-ownership) — `buildPosixGitSafeDirEnv`
