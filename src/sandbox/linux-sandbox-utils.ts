@@ -1,6 +1,7 @@
 import { quote } from '../utils/shell-quote.js'
 import { logForDebugging } from '../utils/debug.js'
 import { realPathOf, wayTo } from '../utils/real-path.js'
+import { trimTrailingSeparators } from '../utils/trailing-separators.js'
 import { whichSync } from '../utils/which.js'
 import { randomBytes } from 'node:crypto'
 import * as fs from 'fs'
@@ -2328,7 +2329,7 @@ async function generateFilesystemArgs(
       // existence check below.)
       const normalized = normalizePathForSandbox(pathPattern, { literal: true })
       const normalizedPath =
-        normalized === '' ? '' : normalized.replace(/\/+$/, '') || '/'
+        normalized === '' ? '' : trimTrailingSeparators(normalized) || '/'
 
       logForDebugging(
         `[Sandbox Linux] Processing write path: ${pathPattern} -> ${normalizedPath}`,
@@ -2355,7 +2356,7 @@ async function generateFilesystemArgs(
         // Trim trailing slashes before comparing: realpathSync never returns
         // a trailing slash, but normalizedPath may have one, which would cause
         // a false mismatch and incorrectly treat the path as a symlink.
-        const normalizedForComparison = normalizedPath.replace(/\/+$/, '')
+        const normalizedForComparison = trimTrailingSeparators(normalizedPath)
         if (
           resolvedPath !== normalizedForComparison &&
           isSymlinkOutsideBoundary(normalizedPath, resolvedPath)

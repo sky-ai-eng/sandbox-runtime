@@ -4,6 +4,7 @@ import * as fs from 'fs'
 import { getPlatform } from '../utils/platform.js'
 import { logForDebugging } from '../utils/debug.js'
 import { realPathOf } from '../utils/real-path.js'
+import { trimTrailingSeparators } from '../utils/trailing-separators.js'
 import {
   denyGlobRegex,
   globToRegex,
@@ -1031,7 +1032,7 @@ export function normalizePathForSandbox(
     pathPattern.endsWith('/') &&
     !isGlobSpelling(pathPattern)
   ) {
-    pathPattern = pathPattern.replace(/\/+$/, '') || '/'
+    pathPattern = trimTrailingSeparators(pathPattern) || '/'
   }
   let normalizedPath = expandTilde(pathPattern)
 
@@ -1099,7 +1100,7 @@ export function normalizePathForSandbox(
   // filesystem grant.
   if (getPlatform() !== 'windows' && normalizedPath !== '') {
     normalizedPath =
-      normalizedPath.replace(/\/\.$/, '').replace(/\/+$/, '') || '/'
+      trimTrailingSeparators(normalizedPath.replace(/\/\.$/, '')) || '/'
   }
 
   // Resolve symlinks to real paths to avoid bwrap issues
@@ -1625,7 +1626,7 @@ export function buildGitConfigEnv(opts: {
         .filter((d): d is string => !!d)
         .map(d => {
           const fwd = d.replace(/\\/g, '/')
-          const stripped = fwd.replace(/\/+$/, '')
+          const stripped = trimTrailingSeparators(fwd)
           // Don't strip the trailing slash off a bare root: `C:`
           // is drive-relative-cwd (git wants `C:/`), and `` is
           // git's list-reset sentinel for safe.directory (would

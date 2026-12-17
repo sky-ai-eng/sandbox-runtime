@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { logForDebugging } from '../utils/debug.js'
+import { trimTrailingSeparators } from '../utils/trailing-separators.js'
 import {
   generateProxyEnvVars,
   encodeSandboxedCommand,
@@ -2758,14 +2759,15 @@ function windowsPathKey(p: string): string {
 /** {@link windowsPathKey} from a look at the path already taken. */
 function windowsPathKeyOf(p: string, resolved: ResolvedWindowsPath): string {
   return normalizeCaseForComparison(
-    path.win32
-      .normalize(
-        stripExtendedPathPrefix(
-          resolved.state === 'resolved' ? resolved.path : p,
-        ),
-      )
-      .replace(/\\/g, '/')
-      .replace(/\/+$/, ''),
+    trimTrailingSeparators(
+      path.win32
+        .normalize(
+          stripExtendedPathPrefix(
+            resolved.state === 'resolved' ? resolved.path : p,
+          ),
+        )
+        .replace(/\\/g, '/'),
+    ),
   )
 }
 
@@ -4137,10 +4139,9 @@ function profileForgetResult(r: RunResult): WindowsProfileForgetResult {
 
 /** `p` for a comparison of profile paths: no `\\?\` prefix, `/`, lower case, no separator at the end. */
 function profilePathKey(p: string): string {
-  return stripExtendedPathPrefix(p)
-    .replace(/\\/g, '/')
-    .replace(/\/+$/, '')
-    .toLowerCase()
+  return trimTrailingSeparators(
+    stripExtendedPathPrefix(p).replace(/\\/g, '/'),
+  ).toLowerCase()
 }
 
 /** How a path a session wants to grant stands to a profile exclusion. */

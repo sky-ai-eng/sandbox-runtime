@@ -24,6 +24,7 @@ import {
 import { parseAddressRange } from './address.js'
 import { containsGlobCharsForPlatform } from './sandbox-utils.js'
 import { getPlatform } from '../utils/platform.js'
+import { trimTrailingSeparators } from '../utils/trailing-separators.js'
 
 /**
  * Schema for domain patterns (e.g., "example.com", "*.npmjs.org")
@@ -1173,8 +1174,8 @@ function addInertSlashedDenyGlobIssue(
   ctx: z.RefinementCtx,
 ): void {
   const onWindows = getPlatform() === 'windows'
-  const trailingSeparator = onWindows ? /[\\/]+$/ : /\/+$/
-  if (!trailingSeparator.test(value)) return
+  const trimmed = trimTrailingSeparators(value, onWindows ? '\\/' : '/')
+  if (trimmed === value) return
   if (!containsGlobCharsForPlatform(value)) return
   // Only absolute and `~`-rooted spellings reach a backend with the
   // separator still attached: normalizePathForSandbox resolves a relative
@@ -1188,7 +1189,7 @@ function addInertSlashedDenyGlobIssue(
     path,
     message:
       `Deny glob "${value}" ends in a separator, so as a pattern it can ` +
-      `match no path. Write "${value.replace(trailingSeparator, '')}", ` +
+      `match no path. Write "${trimmed}", ` +
       `which is also read as the path of that name where it exists, or add ` +
       `a "**" segment to match at any depth.`,
   })
