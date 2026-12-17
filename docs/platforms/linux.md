@@ -96,6 +96,10 @@ Every wrap-time refusal is a `LinuxSandboxProfileError`, exported from the packa
 | `args_file_unavailable` | No unnamed file could be opened to carry the mounts. `.cause` names each directory tried.                                                              |
 | `command_too_long`      | The line does not fit in one shell argument, even with the mounts in a file. Also caused by what the embedding program passes in, as is `nul_in_path`. |
 
+## Processes
+
+The command runs in a PID namespace of its own, with a `/proc` of its own, so `ps`, `pgrep`, and `pkill` list and signal only the processes of that command. A process outside the namespace has no number in it: `kill` of the number it has outside fails with `No such process`. `enableWeakerNestedSandbox` mounts the host's `/proc` in place of the namespace's own.
+
 ## Programs that ignore the proxy variables
 
 Tools find the proxies through the environment variables `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY`. A program that does not read them cannot connect at all, because the sandbox has no other route out.

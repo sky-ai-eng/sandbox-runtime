@@ -1524,6 +1524,10 @@ function generateSandboxProfile({
     '; Process permissions',
     '(allow process-exec)',
     '(allow process-fork)',
+    // `(deny default)` covers signal but not process-info, so whatever this
+    // rule says, a command can read the name, path, working directory, open
+    // files, and arguments of every process its user runs (measured on macOS
+    // 27). docs/platforms/macos.md#processes says what it sees and signals.
     '(allow process-info* (target same-sandbox))',
     '(allow signal (target same-sandbox))',
     '(allow mach-priv-task-port (target same-sandbox))',
@@ -1628,6 +1632,7 @@ function generateSandboxProfile({
     '  (sysctl-name "hw.vectorunit")',
     '  (sysctl-name "kern.argmax")',
     '  (sysctl-name "kern.bootargs")',
+    '  (sysctl-name "kern.clockrate")',
     '  (sysctl-name "kern.hostname")',
     '  (sysctl-name "kern.maxfiles")',
     '  (sysctl-name "kern.maxfilesperproc")',

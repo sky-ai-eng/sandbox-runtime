@@ -44,5 +44,6 @@ Scripting already-running applications through Apple Events is also gated by mac
 
 ## Platform pages
 
+- macOS: [Processes](../platforms/macos.md#processes), for what a command can see of the machine's other processes.
 - Linux: [Nested user namespaces](../platforms/linux.md#nested-user-namespaces), [Unix socket blocking](../platforms/linux.md#unix-socket-blocking), and [Programs that ignore the proxy variables](../platforms/linux.md#programs-that-ignore-the-proxy-variables).
 - Windows: [Known limitations](../platforms/windows/limitations.md), and [Shared machines](../platforms/windows/profile-read.md#shared-machines).
