@@ -27,7 +27,9 @@ The profile matches glob patterns itself, so a pattern covers files created afte
 
 A command can signal only the processes of its own sandbox, including ones that start a session of their own. `kill` of any other process fails with `Operation not permitted`, whether it runs outside any sandbox or under another `srt` command.
 
-It is not hidden from the machine's other processes. It can list every process (`kern.proc.all`, which psutil reads to enumerate them), and it can read the name, path, working directory, open files, and arguments of every process its user runs. It cannot read their environment. macOS's sandbox does not restrict these reads, so no setting removes them.
+The machine's other processes are not hidden from it. It can read the arguments and the environment of every process its user runs. For a program that is part of macOS, such as `/bin/sleep`, macOS leaves the environment out. No profile rule prevents this read, so a secret in the environment of one of the user's programs, such as an API key exported in a terminal that then starts `node`, can be read by any sandboxed command (measured on macOS 27.0).
+
+The profile also lets the command list every process (`kern.proc.all`, which psutil reads to enumerate them) and read the name, path, working directory, and open files of every process its user runs. A profile rule could refuse those reads, and this profile does not add one, because programs that inspect other processes would then fail.
 
 Some process commands don't run:
 

@@ -1524,9 +1524,11 @@ function generateSandboxProfile({
     '; Process permissions',
     '(allow process-exec)',
     '(allow process-fork)',
-    // `(deny default)` covers signal but not process-info, so whatever this
-    // rule says, a command can read the name, path, working directory, open
-    // files, and arguments of every process its user runs (measured on macOS
+    // `(deny default)` covers signal but not process-info, so this rule
+    // restricts nothing: a command can read the name, path, working
+    // directory, and open files of every process its user runs. Only an
+    // explicit deny would refuse those. No rule refuses the arguments and
+    // environment, which the kern.procargs2 sysctl returns (measured on macOS
     // 27). docs/platforms/macos.md#processes says what it sees and signals.
     '(allow process-info* (target same-sandbox))',
     '(allow signal (target same-sandbox))',

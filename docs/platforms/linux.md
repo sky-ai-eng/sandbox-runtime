@@ -98,7 +98,12 @@ Every wrap-time refusal is a `LinuxSandboxProfileError`, exported from the packa
 
 ## Processes
 
-The command runs in a PID namespace of its own, with a `/proc` of its own, so `ps`, `pgrep`, and `pkill` list and signal only the processes of that command. A process outside the namespace has no number in it: `kill` of the number it has outside fails with `No such process`. `enableWeakerNestedSandbox` mounts the host's `/proc` in place of the namespace's own.
+The command runs in a PID namespace of its own, with a `/proc` of its own, so `ps`, `pgrep`, and `pkill` list and signal only the processes of that command. A process outside the namespace has no number in it: `kill` of the number it has outside fails with `No such process`.
+
+Two settings change what the command sees:
+
+- With `allowAllUnixSockets`, or where no usable seccomp helper is found, the command shares its namespace with the processes `srt` starts for it: bubblewrap's, the shell that runs the command, and the `socat` relays its network goes through. `ps` lists them, and `pkill socat` stops the relays, which cuts off the command's network.
+- With `enableWeakerNestedSandbox`, where a `/proc` of its own cannot be mounted, as in an unprivileged container, the command sees the `/proc` of the namespace `srt` runs in. It can list those processes and read the arguments and environment (`/proc/<pid>/cmdline` and `/proc/<pid>/environ`) of each one its user runs. `kill` of one of those numbers fails, or signals the command's own process that has the same number in its namespace.
 
 ## Programs that ignore the proxy variables
 

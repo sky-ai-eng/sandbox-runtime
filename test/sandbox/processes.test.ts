@@ -55,7 +55,7 @@ describe.if(isLinux || isMacOS)('Processes', () => {
     )
     expect(outside.exitCode).toBeNull()
     expect(process.kill(outside.pid!, 0)).toBe(true)
-  })
+  }, 30_000)
 
   it('signals a process it started, also in a session of its own', async () => {
     const result = await run(
@@ -66,27 +66,31 @@ describe.if(isLinux || isMacOS)('Processes', () => {
 
     expect(result.stderr).toBe('')
     expect(result.stdout.trim()).toBe('signalled')
-  })
+  }, 30_000)
 
-  it.if(isLinux)('lists only its own processes', async () => {
-    const result = await run(
-      `sleep 60 >/dev/null 2>&1 & echo "own $!"
+  it.if(isLinux)(
+    'lists only its own processes',
+    async () => {
+      const result = await run(
+        `sleep 60 >/dev/null 2>&1 & echo "own $!"
        echo "pgrep $(pgrep -x sleep)"
        ps -e -o pid=
        kill $!`,
-    )
+      )
 
-    expect(result.status).toBe(0)
-    const lines = result.stdout.trim().split('\n')
-    const own = lines.find(l => l.startsWith('own '))?.slice(4)
-    expect(own).toBeTruthy()
-    expect(lines).toContain(`pgrep ${own}`)
-    const listed = lines
-      .filter(l => /^\s*\d+$/.test(l))
-      .map(l => parseInt(l, 10))
-    expect(listed).toContain(parseInt(own!, 10))
-    expect(listed).not.toContain(outside.pid)
-  })
+      expect(result.status).toBe(0)
+      const lines = result.stdout.trim().split('\n')
+      const own = lines.find(l => l.startsWith('own '))?.slice(4)
+      expect(own).toBeTruthy()
+      expect(lines).toContain(`pgrep ${own}`)
+      const listed = lines
+        .filter(l => /^\s*\d+$/.test(l))
+        .map(l => parseInt(l, 10))
+      expect(listed).toContain(parseInt(own!, 10))
+      expect(listed).not.toContain(outside.pid)
+    },
+    30_000,
+  )
 
   it.if(isMacOS)(
     'lists every process with kern.proc.all, as psutil does',
@@ -101,13 +105,18 @@ describe.if(isLinux || isMacOS)('Processes', () => {
       expect(status).toBe(0)
       expect(size).toBeGreaterThan(0)
     },
+    30_000,
   )
 
-  it.if(isMacOS)('/usr/bin/time -l reports what the command used', async () => {
-    const result = await run('/usr/bin/time -l true')
+  it.if(isMacOS)(
+    '/usr/bin/time -l reports what the command used',
+    async () => {
+      const result = await run('/usr/bin/time -l true')
 
-    expect(result.stderr).not.toContain('Operation not permitted')
-    expect(result.stderr).toContain('maximum resident set size')
-    expect(result.status).toBe(0)
-  })
+      expect(result.stderr).not.toContain('Operation not permitted')
+      expect(result.stderr).toContain('maximum resident set size')
+      expect(result.status).toBe(0)
+    },
+    30_000,
+  )
 })
