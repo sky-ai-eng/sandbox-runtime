@@ -27,6 +27,7 @@ export default [
             'vendor/seccomp/build.ts',
             'vendor/srt-win/build.ts',
             'vendor/java-proxy-agent/build.ts',
+            'vendor/macos-process-tools/build.ts',
           ],
         },
         tsconfigRootDir: import.meta.dirname,

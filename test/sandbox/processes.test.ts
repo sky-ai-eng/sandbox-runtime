@@ -8,9 +8,11 @@ import { isLinux, isMacOS } from '../helpers/platform.js'
 import { spawnAsync } from '../helpers/spawn.js'
 
 /**
- * What a sandboxed command can do with processes: signal only its own, on
- * both platforms, and on Linux see only its own. docs/platforms/macos.md
- * and docs/platforms/linux.md, under Processes, state the same.
+ * What a sandboxed command can do with processes: signal only its own, and
+ * with ps, pgrep, pkill, and killall list and stop only its own, on both
+ * platforms. On macOS those are the runtime's (macos-process-tools.ts).
+ * docs/platforms/macos.md and docs/platforms/linux.md, under Processes,
+ * state the same.
  */
 describe.if(isLinux || isMacOS)('Processes', () => {
   let dir: string
@@ -68,26 +70,72 @@ describe.if(isLinux || isMacOS)('Processes', () => {
     expect(result.stdout.trim()).toBe('signalled')
   }, 30_000)
 
-  it.if(isLinux)(
-    'lists only its own processes',
-    async () => {
-      const result = await run(
-        `sleep 60 >/dev/null 2>&1 & echo "own $!"
+  it('lists only its own processes', async () => {
+    const result = await run(
+      `sleep 60 >/dev/null 2>&1 & echo "own $!"
        echo "pgrep $(pgrep -x sleep)"
        ps -e -o pid=
        kill $!`,
+    )
+
+    expect(result.status).toBe(0)
+    const lines = result.stdout.trim().split('\n')
+    const own = lines.find(l => l.startsWith('own '))?.slice(4)
+    expect(own).toBeTruthy()
+    expect(lines).toContain(`pgrep ${own}`)
+    const listed = lines
+      .filter(l => /^\s*\d+$/.test(l))
+      .map(l => parseInt(l, 10))
+    expect(listed).toContain(parseInt(own!, 10))
+    expect(listed).not.toContain(outside.pid)
+  }, 30_000)
+
+  it('stops only its own processes with pkill, and on macOS killall', async () => {
+    const killall = isMacOS
+      ? `sleep 60 >/dev/null 2>&1 & c=$!
+       killall sleep; echo "killall $?"
+       wait $c 2>/dev/null; kill -0 $c 2>/dev/null || echo "c stopped"`
+      : ''
+    const result = await run(
+      `sleep 60 >/dev/null 2>&1 & a=$!
+       perl -MPOSIX -e 'setsid(); exec "sleep", "60"' >/dev/null 2>&1 & b=$!
+       sleep 0.3
+       pkill -x sleep; echo "pkill $?"
+       wait $a $b 2>/dev/null
+       kill -0 $a 2>/dev/null || echo "a stopped"
+       kill -0 $b 2>/dev/null || echo "b stopped"
+       pkill -x sleep; echo "pkill again $?"
+       ${killall}`,
+    )
+
+    const lines = result.stdout.trim().split('\n')
+    expect(lines).toContain('pkill 0')
+    expect(lines).toContain('a stopped')
+    expect(lines).toContain('b stopped')
+    // Nothing of its own left to match, and the process outside is not
+    // one it can see.
+    expect(lines).toContain('pkill again 1')
+    if (isMacOS) {
+      expect(lines).toContain('killall 0')
+      expect(lines).toContain('c stopped')
+    }
+    expect(process.kill(outside.pid!, 0)).toBe(true)
+  }, 30_000)
+
+  it.if(isMacOS)(
+    "runs the runtime's ps by name, and macOS's own by its full path still fails",
+    async () => {
+      const result = await run(
+        `command -v ps pgrep pkill killall; /bin/ps -p $$`,
       )
 
-      expect(result.status).toBe(0)
-      const lines = result.stdout.trim().split('\n')
-      const own = lines.find(l => l.startsWith('own '))?.slice(4)
-      expect(own).toBeTruthy()
-      expect(lines).toContain(`pgrep ${own}`)
-      const listed = lines
-        .filter(l => /^\s*\d+$/.test(l))
-        .map(l => parseInt(l, 10))
-      expect(listed).toContain(parseInt(own!, 10))
-      expect(listed).not.toContain(outside.pid)
+      const found = result.stdout.trim().split('\n')
+      expect(found).toHaveLength(4)
+      for (const path of found) {
+        expect(path).toContain('/vendor/macos-process-tools/bin/')
+      }
+      expect(result.status).toBe(126)
+      expect(result.stderr).toContain('/bin/ps: Operation not permitted')
     },
     30_000,
   )

@@ -171,6 +171,7 @@ import { EOL } from 'node:os'
 import { dirname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { getJavaProxyAgentJarPathAsync } from './java-proxy-agent.js'
+import { getMacOSProcessToolsDirAsync } from './macos-process-tools.js'
 import { getApplySeccompBinaryPathAsync } from './generate-seccomp-filter.js'
 
 interface HostNetworkManagerContext {
@@ -216,6 +217,13 @@ let mitmCA: MitmCA | undefined
  * shipped/found (JVMs then just aren't proxy-aware, as before).
  */
 let javaAgentJarPath: string | undefined
+/**
+ * The directory of the ps, pgrep, pkill, and killall that replace macOS's
+ * own in the sandbox (see macos-process-tools.ts); undefined on other
+ * platforms, and when it is not shipped or found, in which case those
+ * commands fail in the sandbox as macOS's own do.
+ */
+let macosProcessToolsDir: string | undefined
 // Per-session proxy auth token. Generated at proxy start, exported only into
 // the sandbox child env, checked on every CONNECT/request — so a host process
 // dialing 127.0.0.1:<proxyPort> can't reach the filter callback.
@@ -1331,6 +1339,11 @@ async function initializeSteps(
     throw new Error(
       `Sandbox dependencies not available: ${deps.errors.join(', ')}`,
     )
+  }
+
+  if (getPlatform() === 'macos') {
+    macosProcessToolsDir = (await getMacOSProcessToolsDirAsync()) ?? undefined
+    stopIfReset()
   }
 
   // Start log monitor for macOS if enabled
@@ -2919,9 +2932,13 @@ async function wrapWithSandboxOnce(
     if (mitmCA) {
       ownAllowWithinDeny.push(mitmCA.certPath, mitmCA.trustBundlePath)
     }
-    // Likewise the JVM proxy agent jar JAVA_TOOL_OPTIONS points at.
+    // Likewise the JVM proxy agent jar JAVA_TOOL_OPTIONS points at, and the
+    // process tools the command's PATH starts with.
     if (javaAgentJarPath) {
       ownAllowWithinDeny.push(javaAgentJarPath)
+    }
+    if (macosProcessToolsDir) {
+      ownAllowWithinDeny.push(macosProcessToolsDir)
     }
     expandedAllowRead.push(...ownAllowWithinDeny)
     const reExposedPaths = reExposedBy(
@@ -3032,6 +3049,7 @@ async function wrapWithSandboxOnce(
         proxyAuthToken: needsNetworkProxy ? proxyAuthToken : undefined,
         caCertPath: mitmCA?.trustBundlePath,
         javaAgentJarPath: needsNetworkProxy ? javaAgentJarPath : undefined,
+        processToolsDir: macosProcessToolsDir,
         readConfig,
         writeConfig,
         unsetEnvVars: credentialRestrictions.unsetEnvVars,
@@ -3844,6 +3862,7 @@ async function reset(): Promise<void> {
   resolvedAddressGuard = createResolvedAddressGuard()
   mitmCA = undefined
   javaAgentJarPath = undefined
+  macosProcessToolsDir = undefined
   sentinelRegistry.clear()
   awsPairRegistry.clear()
   commandTextsByKey.clear()
