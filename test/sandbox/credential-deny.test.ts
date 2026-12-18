@@ -178,17 +178,16 @@ describe('macOS env -u preamble generation', () => {
 
 /**
  * Drive the same pipeline the CLI uses on macOS — settings file → loadConfig →
- * SandboxManager.initialize → wrapWithSandbox — with process.platform forced
- * to 'darwin' so the macOS branch is exercised on Linux CI too. Asserts the
- * credential restrictions actually reach the final wrapped command.
+ * SandboxManager.initialize → wrapWithSandbox — and assert the credential
+ * restrictions actually reach the final wrapped command. macOS only: there
+ * initialize needs srt-session, a macOS binary.
  */
-describe.if(isSupportedPlatform)(
+describe.if(isMacOS)(
   'macOS wrapped command via the manager (settings-file config)',
   () => {
     const TEST_DIR = join(tmpdir(), 'credential-deny-darwin-' + Date.now())
     const SECRET_FILE = join(TEST_DIR, 'secret-token.txt')
     const SETTINGS_FILE = join(TEST_DIR, 'credentials.json')
-    let platformDescriptor: PropertyDescriptor | undefined
 
     const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     // Matches (subpath "<path>") as any of the filters listed under a
@@ -217,9 +216,6 @@ describe.if(isSupportedPlatform)(
         }),
       )
 
-      platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
-      Object.defineProperty(process, 'platform', { value: 'darwin' })
-
       const loaded = loadConfig(SETTINGS_FILE)
       if (loaded.kind !== 'ok') {
         throw new Error(
@@ -232,9 +228,6 @@ describe.if(isSupportedPlatform)(
 
     afterAll(async () => {
       await SandboxManager.reset()
-      if (platformDescriptor) {
-        Object.defineProperty(process, 'platform', platformDescriptor)
-      }
       if (existsSync(TEST_DIR)) {
         rmSync(TEST_DIR, { recursive: true, force: true })
       }

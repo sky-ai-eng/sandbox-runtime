@@ -27,9 +27,27 @@ The profile matches glob patterns itself, so a pattern covers files created afte
 
 A command can signal only the processes of its own sandbox, including ones that start a session of their own. `kill` of any other process fails with `Operation not permitted`, whether it runs outside any sandbox or under another `srt` command.
 
-The machine's other processes are not hidden from it. It can read the arguments and the environment of every process its user runs. For a program that is part of macOS, such as `/bin/sleep`, macOS leaves the environment out. No profile rule prevents this read, so a secret in the environment of one of the user's programs, such as an API key exported in a terminal that then starts `node`, can be read by any sandboxed command (measured on macOS 27.0).
+It sees the machine's other processes only in part. `kern.proc.all`, which psutil reads to enumerate them, gives every process's pid, parent, uid, and 16-character name. The profile refuses the rest of what a process could read about another one: its arguments, its environment, its path, its task information, its working directory, and its open files. The read fails with `Operation not permitted`, psutil raises `AccessDenied`, and the system log records a line such as `Sandbox: python3.10(15105) deny(1) process-info-pidinfo others [sleep(15074)]` (measured on macOS 27.0). `srt` does not report these as violations, because a tool that scans processes, such as `lsof`, is refused once for every process the user runs.
 
-The profile also lets the command list every process (`kern.proc.all`, which psutil reads to enumerate them) and read the name, path, working directory, and open files of every process its user runs. A profile rule could refuse those reads, and this profile does not add one, because programs that inspect other processes would then fail.
+The command runs in a session of its own. macOS does not apply that refusal to the processes of the command's own process group, and a command can move itself into any other process group of its session with `setpgid`. Left in its caller's session, a command could read `srt`, whose environment holds the real value of each `credentials.envVars` entry, the program that started it, and the other jobs of its terminal. In a session of its own it can read none of them: `setpgid` into a group of another session fails with `Operation not permitted` (measured on macOS 27.0). The one process of that session outside the sandbox is the monitor of `srt-session` (below), whose arguments and environment are the wrap's: the profile, the command, and the environment the command starts with.
+
+`lsof` shows only the files and sockets of the sandbox's own processes. `lsof -i :3000` does not find a server that runs outside, and `lsof -p` of an outside process prints nothing and exits 1.
+
+### Session and terminal
+
+The wrap starts the command through `srt-session`, `vendor/macos-session/bin/srt-session` in the package or the file `macosSessionHelperPath` names, which runs outside the sandbox before `sandbox-exec`. The process a caller starts is `srt-session`, and it stands in for the command:
+
+- It exits with the command's status, or by the signal that ended the command.
+- It passes `SIGINT`, `SIGQUIT`, `SIGTERM`, `SIGHUP`, `SIGUSR1`, `SIGUSR2`, `SIGTSTP`, `SIGCONT`, and `SIGWINCH` on to the command's process group. When the command stops on a `SIGTSTP` sent to `srt-session`, `srt-session` stops too, and only itself.
+- When it is killed, or the process that started it exits, it kills the command's process group, as `--die-with-parent` does on Linux.
+
+When standard input and standard output are both a terminal, the command gets a terminal of its own, and `srt-session` copies what is typed to it and what it prints back. Ctrl-C, Ctrl-Z and `fg`, a window resize, and a prompt that reads `/dev/tty`, such as `ssh`'s or `git`'s password prompt, work as they do on the caller's terminal. While the command runs in the foreground, `srt-session` keeps the caller's terminal in raw mode, and puts its mode back when the command exits or stops; its monitor puts it back when `srt-session` is killed. A command still needs `allowPty` to change the mode of its own terminal, as an editor does.
+
+Otherwise, as in a pipeline such as `srt git log | less`, or with input or output redirected, the command has no controlling terminal. It keeps the caller's descriptors, and opening `/dev/tty` fails with `Device not configured`.
+
+The terminal's job control does not reach a command that has no controlling terminal. With standard input on the terminal and output elsewhere, a command in the background that reads its input takes what is typed at the shell instead of stopping with `Stopped`. For example, `srt cat > out &` reads the lines meant for the shell (measured on macOS 27.0). Give a command you run in the background its input another way, such as `< /dev/null`. A sandboxed command could already do this by starting a session of its own with `setsid`.
+
+`srt-session` gives the command a terminal of its own only on the terminal that is its caller's controlling terminal. A caller that has left its terminal's session but kept the terminal as standard input and output, such as a Node `spawn` with `detached: true` and `stdio: 'inherit'`, gets the pipeline behavior above, with the terminal's descriptors passed through.
 
 ### `ps`, `pgrep`, `pkill`, and `killall`
 
@@ -51,7 +69,7 @@ A package without its `vendor/` folder, as some bundlers leave it, has none of t
 
 ### Other commands
 
-To keep track of a process it starts in the background, a command can record `$!`, check the process with `kill -0 <pid>`, and stop it with `kill <pid>`. `lsof -p <pid>` and `/usr/bin/time -l` work.
+To keep track of a process it starts in the background, a command can record `$!`, check the process with `kill -0 <pid>`, and stop it with `kill <pid>`. `lsof -p <pid>` of its own process and `/usr/bin/time -l` work.
 
 ## Violation log
 

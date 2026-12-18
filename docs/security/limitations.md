@@ -42,9 +42,9 @@ With these allowed, a sandboxed command can launch arbitrary applications with n
 
 Scripting already-running applications through Apple Events is also gated by macOS TCC automation consent, but launching through `open` is not. Enable this only when commands inside the sandbox need to open URLs or applications.
 
-## Other processes' environment (macOS)
+## Other processes (macOS)
 
-On macOS, a sandboxed command can read the arguments and the environment of every process its user runs, except the environment of programs that are part of macOS. No setting prevents it. Keep secrets out of the environment of programs that run beside sandboxed commands, or run those commands as another user. See [Processes](../platforms/macos.md#processes).
+On macOS, a sandboxed command sees every process's pid, parent, uid, and 16-character name, through `kern.proc.all`, which the profile allows because psutil and other tools list processes with it. It cannot read another process's arguments, environment, path, working directory, or open files. See [Processes](../platforms/macos.md#processes).
 
 ## Platform pages
 

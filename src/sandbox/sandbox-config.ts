@@ -1290,6 +1290,15 @@ export const SandboxRuntimeConfigSchema = z
           'When set, used instead of looking under vendor/java-proxy-agent/. ' +
           'For consumers that bundle sandbox-runtime and ship the jar separately.',
       ),
+    macosSessionHelperPath: binaryPathSchema
+      .optional()
+      .describe(
+        'macOS only: absolute path to srt-session, which starts each ' +
+          'sandboxed command in a session of its own and runs outside the ' +
+          'sandbox. When set, used instead of looking under ' +
+          'vendor/macos-session/bin/. For consumers that bundle ' +
+          'sandbox-runtime and ship the helper separately.',
+      ),
     windows: WindowsConfigSchema.optional().describe(
       'Windows-specific settings (WFP sublayer, proxy port range).',
     ),

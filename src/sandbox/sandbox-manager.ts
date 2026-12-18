@@ -172,6 +172,11 @@ import { dirname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { getJavaProxyAgentJarPathAsync } from './java-proxy-agent.js'
 import { getMacOSProcessToolsDirAsync } from './macos-process-tools.js'
+import {
+  findMacOSSessionHelper,
+  missingSessionHelper,
+  writableSessionHelperError,
+} from './macos-session.js'
 import { getApplySeccompBinaryPathAsync } from './generate-seccomp-filter.js'
 
 interface HostNetworkManagerContext {
@@ -224,6 +229,12 @@ let javaAgentJarPath: string | undefined
  * commands fail in the sandbox as macOS's own do.
  */
 let macosProcessToolsDir: string | undefined
+/**
+ * srt-session, which every macOS wrap starts its command through (see
+ * macos-session.ts); undefined on other platforms. Initialization fails on
+ * macOS when it is not found.
+ */
+let macosSessionHelper: string | undefined
 // Per-session proxy auth token. Generated at proxy start, exported only into
 // the sandbox child env, checked on every CONNECT/request — so a host process
 // dialing 127.0.0.1:<proxyPort> can't reach the filter callback.
@@ -1344,6 +1355,15 @@ async function initializeSteps(
   if (getPlatform() === 'macos') {
     macosProcessToolsDir = (await getMacOSProcessToolsDirAsync()) ?? undefined
     stopIfReset()
+    const sessionHelper = findMacOSSessionHelper(
+      runtimeConfig.macosSessionHelperPath,
+    )
+    if (sessionHelper === null) {
+      throw new Error(
+        missingSessionHelper(runtimeConfig.macosSessionHelperPath),
+      )
+    }
+    macosSessionHelper = sessionHelper
   }
 
   // Start log monitor for macOS if enabled
@@ -1926,6 +1946,22 @@ function checkDependenciesCommon():
     })
     errors.push(...linuxDeps.errors)
     warnings.push(...linuxDeps.warnings)
+  } else if (platform === 'macos') {
+    // Every macOS wrap starts its command through srt-session.
+    const configured = config?.macosSessionHelperPath
+    if (findMacOSSessionHelper(configured) === null) {
+      errors.push(missingSessionHelper(configured))
+    } else if (configured !== undefined && !config?.filesystem.disabled) {
+      try {
+        const writable = writableSessionHelperError(
+          configured,
+          writeRootsOf(getFsWriteConfig()),
+        )
+        if (writable !== undefined) errors.push(writable)
+      } catch {
+        // The wrap judges a config this cannot read, and fails on it.
+      }
+    }
   } else if (platform === 'windows') {
     let srtWin: SrtWinSpawn
     try {
@@ -3037,7 +3073,17 @@ async function wrapWithSandboxOnce(
   const gitSafeDirectories = getGitSafeDirectories(customConfig)
 
   switch (platform) {
-    case 'macos':
+    case 'macos': {
+      // The package's own copy is judged by ownInstallWarning, as the rest of
+      // the package is. A path given apart from it must be out of reach.
+      const configuredHelper = config?.macosSessionHelperPath
+      if (configuredHelper !== undefined && writeConfig) {
+        const writable = writableSessionHelperError(
+          configuredHelper,
+          writeRootsOf(writeConfig),
+        )
+        if (writable !== undefined) throw new Error(writable)
+      }
       return wrapCommandWithSandboxMacOS({
         mandatoryDenySearchDepth: getMandatoryDenySearchDepth(),
         command,
@@ -3050,6 +3096,7 @@ async function wrapWithSandboxOnce(
         caCertPath: mitmCA?.trustBundlePath,
         javaAgentJarPath: needsNetworkProxy ? javaAgentJarPath : undefined,
         processToolsDir: macosProcessToolsDir,
+        sessionHelperPath: macosSessionHelper,
         readConfig,
         writeConfig,
         unsetEnvVars: credentialRestrictions.unsetEnvVars,
@@ -3070,6 +3117,7 @@ async function wrapWithSandboxOnce(
         allowAppleEvents: getAllowAppleEvents(),
         binShell,
       })
+    }
 
     case 'linux':
       return wrapCommandWithSandboxLinux({
@@ -3863,6 +3911,7 @@ async function reset(): Promise<void> {
   mitmCA = undefined
   javaAgentJarPath = undefined
   macosProcessToolsDir = undefined
+  macosSessionHelper = undefined
   sentinelRegistry.clear()
   awsPairRegistry.clear()
   commandTextsByKey.clear()

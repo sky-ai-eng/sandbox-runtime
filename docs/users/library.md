@@ -47,6 +47,8 @@ child.on('exit', async code => {
 })
 ```
 
+On macOS the wrapped command starts through `srt-session`, which runs the command in a session of its own. The process you spawn is `srt-session`: it passes the signals you send it on to the command, exits as the command did, and kills the command when it is killed or your process exits. `initialize` fails when it is missing. An application that bundles the library ships `vendor/macos-session/bin/srt-session` beside it, outside the allowed write paths, and names it with `macosSessionHelperPath`. `initialize` fails when that file lies in one. See [Session and terminal](../platforms/macos.md#session-and-terminal).
+
 ## Violation attribution
 
 Violations seen while a wrapped command runs are stored under an attribution key. `annotateStderrWithSandboxFailures(key, stderr)` and `getViolationsForCommand(key)` look them up by that key. By default the key is the command string, and keys compare on their first 100 characters, so pass a unique non-empty `commandId` (a tool-use id, for example) to `wrapWithSandbox` and use the same string in both lookups. If the string you execute is not the command the invocation represents, also pass `commandText`: `ignoreViolations` patterns match it, and each violation reports it as its `command`.

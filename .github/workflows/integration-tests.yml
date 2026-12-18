@@ -445,6 +445,10 @@ jobs:
         if: matrix.os == 'macos'
         run: npm run build:macos-process-tools
 
+      - name: Build session helper (macOS)
+        if: matrix.os == 'macos'
+        run: npm run build:macos-session
+
       - name: Build project
         if: matrix.os != 'windows'
         run: npm run build

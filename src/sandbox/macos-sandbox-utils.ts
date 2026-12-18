@@ -7,6 +7,11 @@ import { whichSync } from '../utils/which.js'
 import { buildJavaToolOptions } from './java-proxy-agent.js'
 import { pathWithProcessTools } from './macos-process-tools.js'
 import {
+  findMacOSSessionHelper,
+  missingSessionHelper,
+  packagedMacOSSessionHelper,
+} from './macos-session.js'
+import {
   normalizePathForSandbox,
   generateProxyEnvVars,
   buildPosixGitSafeDirEnv,
@@ -73,6 +78,12 @@ export interface MacOSSandboxParams {
    * first on the command's PATH.
    */
   processToolsDir?: string
+  /**
+   * srt-session, which starts the command in a session of its own (see
+   * macos-session.ts). Found next to the package when left out; on macOS
+   * the wrap fails when it is not found.
+   */
+  sessionHelperPath?: string
   /** Environment variable names to unset for the sandboxed child (env -u) */
   unsetEnvVars?: string[]
   /** Environment variables to set for the sandboxed child (env NAME=VALUE) */
@@ -1531,12 +1542,21 @@ function generateSandboxProfile({
     '; Process permissions',
     '(allow process-exec)',
     '(allow process-fork)',
-    // `(deny default)` covers signal but not process-info, so this rule
-    // restricts nothing: a command can read the name, path, working
-    // directory, and open files of every process its user runs. Only an
-    // explicit deny would refuse those. No rule refuses the arguments and
-    // environment, which the kern.procargs2 sysctl returns (measured on macOS
-    // 27). docs/platforms/macos.md#processes says what it sees and signals.
+    // THREAT: `(deny default)` does not cover process-info. Without this
+    // deny, a command reads the arguments and environment of every process
+    // its user runs (kern.procargs2 is checked as process-info), and with
+    // them any secret one was started with, such as an exported API key. It
+    // also refuses another process's path, task information, and working
+    // directory. kern.proc.all still gives every process's pid, parent, uid,
+    // and 16-character name. macOS does not apply it to the processes of the
+    // command's own process group, and the command can join any other group
+    // of its session with setpgid, so the wrap starts the command in a
+    // session of its own (macos-session.ts); measured on macOS 27.
+    // docs/platforms/macos.md#processes says what it sees. It
+    // carries no log tag, so the violation monitor does not report it: one
+    // `lsof -i` is refused once for every process the user runs, which would
+    // push every other violation out of the store.
+    '(deny process-info* (target others))',
     '(allow process-info* (target same-sandbox))',
     '(allow signal (target same-sandbox))',
     '(allow mach-priv-task-port (target same-sandbox))',
@@ -1880,6 +1900,7 @@ export function wrapCommandWithSandboxMacOS(
     caCertPath,
     javaAgentJarPath,
     processToolsDir,
+    sessionHelperPath,
     allowUnixSockets,
     allowAllUnixSockets,
     allowLocalBinding,
@@ -2062,6 +2083,30 @@ export function wrapCommandWithSandboxMacOS(
     ([name, value]) => `${name}=${value}`,
   )
 
+  // After env, so srt-session starts with the environment the command
+  // gets, withheld credentials already dropped: the command can read its
+  // monitor's environment, the one process of its session outside the
+  // sandbox.
+  // On another platform a macOS wrap is never run, only read by the tests
+  // that check the profile on every host, so it names the helper where a
+  // package holds it.
+  const sessionHelper =
+    sessionHelperPath ??
+    findMacOSSessionHelper() ??
+    (process.platform === 'darwin' ? null : packagedMacOSSessionHelper())
+  if (sessionHelper === null) {
+    throw new Error(missingSessionHelper(sessionHelperPath))
+  }
+  // THREAT: env reads an operand holding '=' as a variable to set, so it
+  // would skip the helper and run sandbox-exec in the caller's session,
+  // where the command can read srt's environment.
+  if (sessionHelper.includes('=')) {
+    throw new Error(
+      `srt-session's path, ${sessionHelper}, contains '=', which env would ` +
+        "read as a variable: install the package under a path without '='.",
+    )
+  }
+
   // Use `env` command to set environment variables - each VAR=value is a separate
   // argument that quote() escapes properly, avoiding shell quoting issues
   const wrappedCommand = quote([
@@ -2069,6 +2114,7 @@ export function wrapCommandWithSandboxMacOS(
     ...unsetEnvArgs,
     ...setEnvArgs,
     ...proxyEnvArgs,
+    sessionHelper,
     '/usr/bin/sandbox-exec',
     '-p',
     profile,
