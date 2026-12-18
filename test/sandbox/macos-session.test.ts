@@ -2,10 +2,12 @@ import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
 import { spawn, spawnSync } from 'node:child_process'
 import {
   existsSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -104,6 +106,40 @@ describe.if(isMacOS)('macOS session helper', () => {
     expect(await exited).toBe(3)
     expect(out).toContain('got TERM')
   }, 20_000)
+
+  it('passes on all of what the command printed before it exited, to a non-blocking terminal', () => {
+    // The caller's terminal is non-blocking and not read until the command
+    // has printed 8000 bytes and exited, so they wait in srt-session.
+    const caller = join(dir, 'nonblock-caller.py')
+    writeFileSync(
+      caller,
+      `import fcntl, os, pty, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    fl = fcntl.fcntl(1, fcntl.F_GETFL)
+    fcntl.fcntl(1, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+    os.execv("/bin/sh", ["sh", "-c", sys.argv[1]])
+time.sleep(2)
+out = b""
+while True:
+    try:
+        chunk = os.read(fd, 65536)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+os.waitpid(pid, 0)
+print(out.count(b"x"), b"END" in out)
+`,
+    )
+    const result = spawnSync(
+      '/usr/bin/python3',
+      ['-I', caller, wrap("head -c 8000 /dev/zero | tr '\\0' x; echo END")],
+      { encoding: 'utf8', timeout: 20_000 },
+    )
+    expect(result.stdout.trim()).toBe('8000 True')
+  }, 30_000)
 
   it('stops only itself and the command when it is sent SIGTSTP', () => {
     // The caller, B, leads a process group of a session whose leader, A, is
@@ -260,9 +296,16 @@ describe.if(isMacOS)('macOS session helper: where it is found', () => {
     ...(macosSessionHelperPath !== undefined && { macosSessionHelperPath }),
   })
 
+  let shipped: string
+
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'srt-session-path-'))
     mkdirSync(join(dir, 'work'))
+    mkdirSync(join(dir, 'shipped'))
+    shipped = join(dir, 'shipped', 'srt-session')
+    const bundled = findMacOSSessionHelper()
+    expect(bundled).not.toBeNull()
+    copyFileSync(bundled!, shipped)
   })
 
   afterAll(async () => {
@@ -283,11 +326,6 @@ describe.if(isMacOS)('macOS session helper: where it is found', () => {
   })
 
   it('starts the command through the helper macosSessionHelperPath names', async () => {
-    const bundled = findMacOSSessionHelper()
-    expect(bundled).not.toBeNull()
-    const shipped = join(dir, 'shipped', 'srt-session')
-    spawnSync('mkdir', ['-p', join(dir, 'shipped')])
-    spawnSync('cp', [bundled!, shipped])
     await SandboxManager.reset()
     await SandboxManager.initialize(config(shipped))
     const wrapped = await SandboxManager.wrapWithSandbox('echo via-shipped')
@@ -298,6 +336,53 @@ describe.if(isMacOS)('macOS session helper: where it is found', () => {
       timeout: 10_000,
     })
     expect(result.stdout).toBe('via-shipped\n')
+  })
+
+  // THREAT: the helper runs outside the sandbox, so one the command can
+  // rewrite runs what it likes there on the next wrap.
+  it.each([
+    ['in an allowed write path', () => join(dir, 'work', 'srt-session')],
+    [
+      'through a link to an allowed write path',
+      () => join(dir, 'shipped', 'link-to-work'),
+    ],
+  ])(
+    'fails to initialize when macosSessionHelperPath names a helper %s',
+    async (_, helperPath) => {
+      const inWork = join(dir, 'work', 'srt-session')
+      copyFileSync(shipped, inWork)
+      symlinkSync(inWork, join(dir, 'shipped', 'link-to-work'))
+      try {
+        const helper = helperPath()
+        await SandboxManager.reset()
+        const err = await SandboxManager.initialize(config(helper)).catch(
+          e => e as Error,
+        )
+        expect(err).toBeInstanceOf(Error)
+        expect((err as Error).message).toContain(
+          `macosSessionHelperPath names ${helper}, where a sandboxed command can write it`,
+        )
+      } finally {
+        rmSync(inWork)
+        rmSync(join(dir, 'shipped', 'link-to-work'))
+      }
+    },
+  )
+
+  it("refuses a wrap whose write paths reach the helper, a pattern's from the folder it starts at", async () => {
+    await SandboxManager.reset()
+    await SandboxManager.initialize(config(shipped))
+    const err = await SandboxManager.wrapWithSandbox('true', undefined, {
+      filesystem: {
+        denyRead: [],
+        allowWrite: [join(dir, 'ship*', 'out')],
+        denyWrite: [],
+      },
+    }).catch(e => e as Error)
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toContain(
+      `macosSessionHelperPath names ${shipped}, where a sandboxed command can write it`,
+    )
   })
 })
 

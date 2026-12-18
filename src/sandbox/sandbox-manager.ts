@@ -175,6 +175,7 @@ import { getMacOSProcessToolsDirAsync } from './macos-process-tools.js'
 import {
   findMacOSSessionHelper,
   missingSessionHelper,
+  writableSessionHelperError,
 } from './macos-session.js'
 import { getApplySeccompBinaryPathAsync } from './generate-seccomp-filter.js'
 
@@ -1353,6 +1354,7 @@ async function initializeSteps(
 
   if (getPlatform() === 'macos') {
     macosProcessToolsDir = (await getMacOSProcessToolsDirAsync()) ?? undefined
+    stopIfReset()
     const sessionHelper = findMacOSSessionHelper(
       runtimeConfig.macosSessionHelperPath,
     )
@@ -1949,6 +1951,16 @@ function checkDependenciesCommon():
     const configured = config?.macosSessionHelperPath
     if (findMacOSSessionHelper(configured) === null) {
       errors.push(missingSessionHelper(configured))
+    } else if (configured !== undefined && !config?.filesystem.disabled) {
+      try {
+        const writable = writableSessionHelperError(
+          configured,
+          writeRootsOf(getFsWriteConfig()),
+        )
+        if (writable !== undefined) errors.push(writable)
+      } catch {
+        // The wrap judges a config this cannot read, and fails on it.
+      }
     }
   } else if (platform === 'windows') {
     let srtWin: SrtWinSpawn
@@ -3061,7 +3073,17 @@ async function wrapWithSandboxOnce(
   const gitSafeDirectories = getGitSafeDirectories(customConfig)
 
   switch (platform) {
-    case 'macos':
+    case 'macos': {
+      // The package's own copy is judged by ownInstallWarning, as the rest of
+      // the package is. A path given apart from it must be out of reach.
+      const configuredHelper = config?.macosSessionHelperPath
+      if (configuredHelper !== undefined && writeConfig) {
+        const writable = writableSessionHelperError(
+          configuredHelper,
+          writeRootsOf(writeConfig),
+        )
+        if (writable !== undefined) throw new Error(writable)
+      }
       return wrapCommandWithSandboxMacOS({
         mandatoryDenySearchDepth: getMandatoryDenySearchDepth(),
         command,
@@ -3095,6 +3117,7 @@ async function wrapWithSandboxOnce(
         allowAppleEvents: getAllowAppleEvents(),
         binShell,
       })
+    }
 
     case 'linux':
       return wrapCommandWithSandboxLinux({

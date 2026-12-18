@@ -168,10 +168,18 @@ static int recv_msg(int sock, struct msg *m) {
   return 1;
 }
 
+/* The caller's terminal is non-blocking when a process that shares its open
+ * file description made it so. A write that would block then fails with
+ * EAGAIN: wait for room rather than drop what is left. */
 static void write_all(int fd, const char *p, size_t len) {
   while (len > 0) {
     ssize_t n = write(fd, p, len);
     if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && errno == EAGAIN) {
+      struct pollfd w = {fd, POLLOUT, 0};
+      if (poll(&w, 1, -1) < 0 && errno != EINTR) return;
+      continue;
+    }
     if (n <= 0) return;
     p += n;
     len -= (size_t)n;
