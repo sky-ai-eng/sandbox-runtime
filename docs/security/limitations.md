@@ -42,9 +42,9 @@ With these allowed, a sandboxed command can launch arbitrary applications with n
 
 Scripting already-running applications through Apple Events is also gated by macOS TCC automation consent, but launching through `open` is not. Enable this only when commands inside the sandbox need to open URLs or applications.
 
-## The caller's process group (macOS)
+## The caller's session (macOS)
 
-On macOS, a sandboxed command cannot read the arguments or the environment of another process, with one exception: the processes of its own process group. That group holds `srt` and the program that started it, unless that program started the sandbox in a group of its own. A program that keeps a secret in its own arguments or environment starts the sandbox in a group of its own. `srt` is always in that group, so a `credentials.envVars` entry does not keep its value from the command: the command reads it from `srt`'s environment. The command still sees every process's pid, parent, uid, and 16-character name. See [Processes](../platforms/macos.md#processes).
+On macOS, a sandboxed command cannot read the arguments or the environment of another process, with one exception: the processes of its own session. macOS leaves the command's own process group readable, and the command can join any other group of its session with `setpgid`. That session holds `srt` and the program that started it, unless that program started the sandbox in a session of its own, and in a terminal it also holds the shell and the terminal's other jobs. A program that keeps a secret in its own arguments or environment starts the sandbox in a session of its own; a process group of its own is not enough. `srt` is always in that session, so a `credentials.envVars` entry does not keep its value from the command: the command reads it from `srt`'s environment. The command still sees every process's pid, parent, uid, and 16-character name. See [Processes](../platforms/macos.md#processes).
 
 ## Platform pages
 

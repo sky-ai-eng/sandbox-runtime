@@ -12,7 +12,7 @@ import { spawnAsync } from '../helpers/spawn.js'
  * with ps, pgrep, pkill, and killall list and stop only its own, on both
  * platforms. On macOS those tools are the runtime's (macos-process-tools.ts),
  * and it reads the arguments and environment only of its own processes and
- * those of its process group. docs/platforms/macos.md and docs/platforms/linux.md, under Processes,
+ * those of its session. docs/platforms/macos.md and docs/platforms/linux.md, under Processes,
  * state the same.
  */
 describe.if(isLinux || isMacOS)('Processes', () => {
@@ -156,11 +156,12 @@ describe.if(isLinux || isMacOS)('Processes', () => {
             env: { ...process.env, SRT_PROCESSES_SECRET: `${secret}-env` },
           },
         )
-      // In a group of its own, as the user's other programs are.
+      // In a session of its own (Node's detached), so the command can neither
+      // read it nor join its group.
       const apart = holder(true)
       // In this process's group, which the sandboxed command starts in: the
       // documented exception, which a caller closes by starting the sandbox
-      // in a group of its own.
+      // in a session of its own.
       const grouped = holder(false)
       try {
         await new Promise(resolve => setTimeout(resolve, 300))
