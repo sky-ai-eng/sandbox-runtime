@@ -44,5 +44,6 @@ Watchman accesses files outside the sandbox boundaries, which will trigger permi
 - **Linux:** programs that ignore the proxy environment variables. See [Programs that ignore the proxy variables](../platforms/linux.md#programs-that-ignore-the-proxy-variables).
 - **macOS:** Go programs that verify TLS through a MITM proxy, and commands that use `open` or `osascript`. See `enableWeakerNetworkIsolation` and `allowAppleEvents` in [Configuration](configuration.md#other-options).
 - **macOS:** `top`, and `ps`, `pgrep`, `pkill`, or `killall` named by their path, such as `/bin/ps`. See [Processes](../platforms/macos.md#processes).
+- **macOS:** tools that inspect processes outside the sandbox, such as `lsof -i` and psutil's `cmdline()`. They see only the sandbox's own processes and those of its process group. See [Processes](../platforms/macos.md#processes).
 - **Windows:** tools built on the operating system's TLS stack, such as `System32\curl.exe`, PowerShell's web cmdlets, and `dotnet restore`. See [Windows security model](../platforms/windows/security-model.md#the-child-token-and-kept-write-grants).
 - **JVM tools** that fail to start with a `JAVA_TOOL_OPTIONS` error. See [JVM tools](network.md#jvm-tools-macos-and-linux).

@@ -27,9 +27,11 @@ The profile matches glob patterns itself, so a pattern covers files created afte
 
 A command can signal only the processes of its own sandbox, including ones that start a session of their own. `kill` of any other process fails with `Operation not permitted`, whether it runs outside any sandbox or under another `srt` command.
 
-The machine's other processes are not hidden from it. It can read the arguments and the environment of every process its user runs. For a program that is part of macOS, such as `/bin/sleep`, macOS leaves the environment out. No profile rule prevents this read, so a secret in the environment of one of the user's programs, such as an API key exported in a terminal that then starts `node`, can be read by any sandboxed command (measured on macOS 27.0).
+It sees the machine's other processes only in part. `kern.proc.all`, which psutil reads to enumerate them, gives every process's pid, parent, uid, and 16-character name. The profile refuses the rest of what a process could read about another one: its arguments, its environment, its path, its task information, its working directory, and its open files. The read fails with `Operation not permitted`, psutil raises `AccessDenied`, and the system log records a violation such as `Sandbox: python3.10(15105) deny(1) process-info-pidinfo others [sleep(15074)]` (measured on macOS 27.0).
 
-The profile also lets the command list every process (`kern.proc.all`, which psutil reads to enumerate them) and read the name, path, working directory, and open files of every process its user runs. A profile rule could refuse those reads, and this profile does not add one, because programs that inspect other processes would then fail.
+macOS does not apply that refusal to the processes of the command's own process group. The command stays in the group it was started in. That group holds `srt` itself, and, unless it gave the sandbox a group of its own, the program that ran `srt` or called the library and the other processes of that program's group. The arguments and environment of those processes stay readable. A program that keeps a secret in its own arguments or environment starts the sandbox in a process group of its own, for example with `detached: true` in Node's `spawn` or `Setpgid` in Go. `srt` does not move the command to a group of its own, so that the command stays the terminal's foreground job when it runs interactively.
+
+`lsof` shows only the files and sockets of the processes it can read: the sandbox's own and those of its process group. `lsof -i :3000` does not find a server that runs outside, and `lsof -p` of an outside process prints nothing and exits 1.
 
 ### `ps`, `pgrep`, `pkill`, and `killall`
 
@@ -51,7 +53,7 @@ A package without its `vendor/` folder, as some bundlers leave it, has none of t
 
 ### Other commands
 
-To keep track of a process it starts in the background, a command can record `$!`, check the process with `kill -0 <pid>`, and stop it with `kill <pid>`. `lsof -p <pid>` and `/usr/bin/time -l` work.
+To keep track of a process it starts in the background, a command can record `$!`, check the process with `kill -0 <pid>`, and stop it with `kill <pid>`. `lsof -p <pid>` of its own process and `/usr/bin/time -l` work.
 
 ## Violation log
 

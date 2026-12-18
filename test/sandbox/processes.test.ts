@@ -10,8 +10,9 @@ import { spawnAsync } from '../helpers/spawn.js'
 /**
  * What a sandboxed command can do with processes: signal only its own, and
  * with ps, pgrep, pkill, and killall list and stop only its own, on both
- * platforms. On macOS those are the runtime's (macos-process-tools.ts).
- * docs/platforms/macos.md and docs/platforms/linux.md, under Processes,
+ * platforms. On macOS those tools are the runtime's (macos-process-tools.ts),
+ * and it reads the arguments and environment only of its own processes and
+ * those of its process group. docs/platforms/macos.md and docs/platforms/linux.md, under Processes,
  * state the same.
  */
 describe.if(isLinux || isMacOS)('Processes', () => {
@@ -136,6 +137,60 @@ describe.if(isLinux || isMacOS)('Processes', () => {
       }
       expect(result.status).toBe(126)
       expect(result.stderr).toContain('/bin/ps: Operation not permitted')
+    },
+    30_000,
+  )
+
+  it.if(isMacOS)(
+    "cannot read another process's arguments or environment, but can its own process group's",
+    async () => {
+      const secret = 'srt-processes-secret'
+      // bun, not a program of macOS's, whose environment macOS leaves out.
+      const holder = (detached: boolean) =>
+        spawn(
+          process.execPath,
+          ['-e', `setInterval(() => {}, 1e9) // ${secret}-arg`],
+          {
+            detached,
+            stdio: 'ignore',
+            env: { ...process.env, SRT_PROCESSES_SECRET: `${secret}-env` },
+          },
+        )
+      // In a group of its own, as the user's other programs are.
+      const apart = holder(true)
+      // In this process's group, which the sandboxed command starts in: the
+      // documented exception, which a caller closes by starting the sandbox
+      // in a group of its own.
+      const grouped = holder(false)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 300))
+        // CTL_KERN, KERN_PROCARGS2: a process's arguments and environment.
+        const read = `import ctypes, sys
+libc = ctypes.CDLL(None, use_errno=True)
+for pid in map(int, sys.argv[1:]):
+    mib = (ctypes.c_int * 3)(1, 49, pid)
+    size = ctypes.c_size_t(1 << 20)
+    buf = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        print(pid, "refused", ctypes.get_errno())
+    else:
+        data = buf.raw[: size.value]
+        print(pid, "read", b"${secret}-arg" in data, b"${secret}-env" in data, b"sleep" in data)`
+        const result = await run(
+          `sleep 60 & python3 -c '${read}' ${apart.pid} ${grouped.pid} $!; kill $!`,
+        )
+
+        expect(result.stderr).toBe('')
+        const lines = result.stdout.trim().split('\n')
+        // EPERM.
+        expect(lines[0]).toBe(`${apart.pid} refused 1`)
+        expect(lines[1]).toBe(`${grouped.pid} read True True False`)
+        // Its own processes stay readable.
+        expect(lines[2]).toMatch(/^\d+ read False False True$/)
+      } finally {
+        apart.kill()
+        grouped.kill()
+      }
     },
     30_000,
   )
