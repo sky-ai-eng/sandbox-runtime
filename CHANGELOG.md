@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.0.86](https://github.com/sky-ai-eng/sandbox-runtime/compare/v0.0.85...v0.0.86) (2026-12-18)
+
+
+### Features
+
+* **macos:** run ps, pgrep, pkill, and killall in the sandbox, scoped to its own processes ([#34](https://github.com/sky-ai-eng/sandbox-runtime/issues/34)) ([7433548](https://github.com/sky-ai-eng/sandbox-runtime/commit/743354889404bdc2fdd31e92153537a2438a8b7a))
+
+
+### Bug Fixes
+
+* **macos:** allow the kern.clockrate sysctl so /usr/bin/time -l works, and document what a command can do with processes ([#32](https://github.com/sky-ai-eng/sandbox-runtime/issues/32)) ([d40b12f](https://github.com/sky-ai-eng/sandbox-runtime/commit/d40b12f466f284308b8ca9c502e4dd5d73f626b2))
+* **macos:** refuse a sandboxed command other processes' arguments and environment, and start it in a session of its own ([#36](https://github.com/sky-ai-eng/sandbox-runtime/issues/36)) ([ffc4506](https://github.com/sky-ai-eng/sandbox-runtime/commit/ffc450672d904b339a70c8e679c400cea6873662))
+
+
+### Performance Improvements
+
+* **filesystem:** trim trailing separators without a regex ([#35](https://github.com/sky-ai-eng/sandbox-runtime/issues/35)) ([7f149b4](https://github.com/sky-ai-eng/sandbox-runtime/commit/7f149b4d4139042a9ea39afd582dc43211dd84c5))
+
 ## [0.0.85](https://github.com/sky-ai-eng/sandbox-runtime/compare/v0.0.84...v0.0.85) (2026-12-14)
 
 
