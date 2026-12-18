@@ -1540,8 +1540,11 @@ function generateSandboxProfile({
     // and 16-character name. macOS does not apply it to the processes of the
     // command's own process group, which holds the caller that started the
     // sandbox unless the caller gave it a group of its own (measured on
-    // macOS 27). docs/platforms/macos.md#processes says what it sees.
-    `(deny process-info* (target others) (with message "${logTag}"))`,
+    // macOS 27). docs/platforms/macos.md#processes says what it sees. It
+    // carries no log tag, so the violation monitor does not report it: one
+    // `lsof -i` is refused once for every process the user runs, which would
+    // push every other violation out of the store.
+    '(deny process-info* (target others))',
     '(allow process-info* (target same-sandbox))',
     '(allow signal (target same-sandbox))',
     '(allow mach-priv-task-port (target same-sandbox))',

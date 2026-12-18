@@ -44,7 +44,7 @@ Scripting already-running applications through Apple Events is also gated by mac
 
 ## The caller's process group (macOS)
 
-On macOS, a sandboxed command cannot read the arguments or the environment of another process, with one exception: the processes of its own process group. That group holds `srt` and the program that started it, unless that program started the sandbox in a group of its own. A program that keeps a secret in its own arguments or environment starts the sandbox in a group of its own. The command still sees every process's pid, parent, uid, and 16-character name. See [Processes](../platforms/macos.md#processes).
+On macOS, a sandboxed command cannot read the arguments or the environment of another process, with one exception: the processes of its own process group. That group holds `srt` and the program that started it, unless that program started the sandbox in a group of its own. A program that keeps a secret in its own arguments or environment starts the sandbox in a group of its own. `srt` is always in that group, so a `credentials.envVars` entry does not keep its value from the command: the command reads it from `srt`'s environment. The command still sees every process's pid, parent, uid, and 16-character name. See [Processes](../platforms/macos.md#processes).
 
 ## Platform pages
 
