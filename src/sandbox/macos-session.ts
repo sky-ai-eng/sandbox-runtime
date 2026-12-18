@@ -11,21 +11,30 @@
  * and gives it a terminal of its own when it runs at one.
  *
  * This module finds the binary the release workflow installs at
- * vendor/macos-session/bin/srt-session, by the same lookup as the process
- * tools. The wrap refuses to run without it.
+ * vendor/macos-session/bin/srt-session, or the one macosSessionHelperPath
+ * names. The wrap refuses to run without it.
+ *
+ * THREAT: the helper runs outside the sandbox on every wrap, so a copy the
+ * sandbox can write is an escape. Only this package's own copy is looked
+ * for, never another install's (a global one may lie under an allowed write
+ * path), and the package's own copy is covered by the warning
+ * ownInstallWarning gives when the package itself is writable.
  */
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getGlobalNpmPathsAsync } from './generate-seccomp-filter.js'
 
 const HELPER_REL = join('vendor', 'macos-session', 'bin', 'srt-session')
 
 /** The error the wrap fails with when the helper is missing. */
-export const MISSING_SESSION_HELPER =
-  'srt-session, which starts a sandboxed command in a session of its own, ' +
-  'was not found at vendor/macos-session/bin/srt-session. Reinstall the ' +
-  'package, or in a checkout run `npm run build:macos-session`.'
+export function missingSessionHelper(configured?: string): string {
+  return configured === undefined
+    ? 'srt-session, which starts a sandboxed command in a session of its ' +
+        'own, was not found at vendor/macos-session/bin/srt-session. ' +
+        'Reinstall the package, or in a checkout run ' +
+        '`npm run build:macos-session`.'
+    : `srt-session was not found at ${configured} (macosSessionHelperPath).`
+}
 
 function localCandidates(): string[] {
   const baseDir = dirname(fileURLToPath(import.meta.url))
@@ -41,26 +50,13 @@ export function packagedMacOSSessionHelper(): string {
   return join(dirname(fileURLToPath(import.meta.url)), '..', '..', HELPER_REL)
 }
 
-/** The helper next to this module or in the package root, or null. */
-export function findMacOSSessionHelper(): string | null {
-  return localCandidates().find(existsSync) ?? null
-}
-
-let helperCache: string | null | undefined
-
 /**
- * The helper, or null when none is found. Order: next to this module
- * (bundled), the package root (a normal npm install), dist/vendor (some
- * bundlers), and a global npm install of the package.
+ * The helper at the configured path when one is given, else next to this
+ * module (bundled), in the package root (a normal npm install), or in
+ * dist/vendor (some bundlers); null when it is not there.
  */
-export async function getMacOSSessionHelperAsync(): Promise<string | null> {
-  if (helperCache !== undefined) return helperCache
-  // The global lookup spawns `npm root -g`, so it runs only when needed.
-  helperCache =
-    findMacOSSessionHelper() ??
-    (await getGlobalNpmPathsAsync())
-      .map(base => join(base, HELPER_REL))
-      .find(existsSync) ??
-    null
-  return helperCache
+export function findMacOSSessionHelper(configured?: string): string | null {
+  if (configured !== undefined)
+    return existsSync(configured) ? configured : null
+  return localCandidates().find(existsSync) ?? null
 }

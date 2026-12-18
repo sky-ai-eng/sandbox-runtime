@@ -35,15 +35,19 @@ The command runs in a session of its own. macOS does not apply that refusal to t
 
 ### Session and terminal
 
-The wrap starts the command through `srt-session`, `vendor/macos-session/bin/srt-session` in the package, which runs outside the sandbox before `sandbox-exec`. The process a caller starts is `srt-session`, and it stands in for the command:
+The wrap starts the command through `srt-session`, `vendor/macos-session/bin/srt-session` in the package or the file `macosSessionHelperPath` names, which runs outside the sandbox before `sandbox-exec`. The process a caller starts is `srt-session`, and it stands in for the command:
 
 - It exits with the command's status, or by the signal that ended the command.
-- It passes `SIGINT`, `SIGQUIT`, `SIGTERM`, `SIGHUP`, `SIGUSR1`, `SIGUSR2`, `SIGTSTP`, `SIGCONT`, and `SIGWINCH` on to the command's process group.
+- It passes `SIGINT`, `SIGQUIT`, `SIGTERM`, `SIGHUP`, `SIGUSR1`, `SIGUSR2`, `SIGTSTP`, `SIGCONT`, and `SIGWINCH` on to the command's process group. When the command stops on a `SIGTSTP` sent to `srt-session`, `srt-session` stops too, and only itself.
 - When it is killed, or the process that started it exits, it kills the command's process group, as `--die-with-parent` does on Linux.
 
 When standard input and standard output are both a terminal, the command gets a terminal of its own, and `srt-session` copies what is typed to it and what it prints back. Ctrl-C, Ctrl-Z and `fg`, a window resize, and a prompt that reads `/dev/tty`, such as `ssh`'s or `git`'s password prompt, work as they do on the caller's terminal. While the command runs in the foreground, `srt-session` keeps the caller's terminal in raw mode, and puts its mode back when the command exits or stops; its monitor puts it back when `srt-session` is killed. A command still needs `allowPty` to change the mode of its own terminal, as an editor does.
 
 Otherwise, as in a pipeline such as `srt git log | less`, or with input or output redirected, the command has no controlling terminal. It keeps the caller's descriptors, and opening `/dev/tty` fails with `Device not configured`.
+
+The terminal's job control does not reach a command that has no controlling terminal. With standard input on the terminal and output elsewhere, a command in the background that reads its input takes what is typed at the shell instead of stopping with `Stopped`. For example, `srt cat > out &` reads the lines meant for the shell (measured on macOS 27.0). Give a command you run in the background its input another way, such as `< /dev/null`. A sandboxed command could already do this by starting a session of its own with `setsid`.
+
+`srt-session` gives the command a terminal of its own only on the terminal that is its caller's controlling terminal. A caller that has left its terminal's session but kept the terminal as standard input and output, such as a Node `spawn` with `detached: true` and `stdio: 'inherit'`, gets the pipeline behavior above, with the terminal's descriptors passed through.
 
 ### `ps`, `pgrep`, `pkill`, and `killall`
 

@@ -335,16 +335,19 @@ static int group_can_stop(void) {
   return kp.kp_eproc.e_jobc > 0;
 }
 
-/* The command stopped: stop the relay's group too, so the caller's shell
- * sees its job stop and takes the terminal back. */
-static void stop_with_command(void) {
+/* The command stopped: stop the relay too, so the caller sees it stop as
+ * the command did. A Ctrl-Z the relay passed on from the terminal it holds
+ * raw stops the relay's whole group, the caller's job, as the terminal
+ * would have; a stop sent to the relay stops only the relay, since its
+ * group can hold the program that sent it. */
+static void stop_with_command(int whole_job) {
   leave_raw();
   struct sigaction dfl, mine;
   memset(&dfl, 0, sizeof dfl);
   dfl.sa_handler = SIG_DFL;
   sigemptyset(&dfl.sa_mask);
   sigaction(SIGTSTP, &dfl, &mine);
-  kill(0, SIGTSTP);
+  kill(whole_job ? 0 : getpid(), SIGTSTP);
   sigaction(SIGTSTP, &mine, NULL);
   /* The SIGCONT that resumes the relay arrives as an ordinary signal. */
 }
@@ -385,7 +388,11 @@ int main(int argc, char **argv) {
   for (size_t i = 0; i < NTOUCHED; i++) sigaction(touched[i], NULL, &callers[i]);
 
   int master = -1, slave = -1;
-  use_pty = isatty(0) && isatty(1) && tcgetattr(0, &cooked) == 0;
+  /* Only on the relay's controlling terminal: the relay passes typing on
+   * while it is the terminal's foreground job, which it can tell of no
+   * other terminal. Elsewhere the command keeps the caller's descriptors. */
+  use_pty = isatty(0) && isatty(1) && tcgetpgrp(0) != -1 &&
+            tcgetattr(0, &cooked) == 0;
   if (use_pty) {
     struct winsize ws;
     memset(&ws, 0, sizeof ws);
@@ -525,14 +532,18 @@ int main(int argc, char **argv) {
          * SIGTSTP the relay passed on, or Ctrl-Z typed at the terminal it
          * relays. A group that cannot stop continues the command instead,
          * as the kernel would have discarded the stop. */
-        if (stop_asked || (use_pty && raw)) {
-          if (group_can_stop()) {
-            stop_with_command();
-          } else {
-            send_msg(relay_sock, MSG_CONTINUE, 0);
-          }
-        }
+        int asked = stop_asked;
         stop_asked = 0;
+        if (asked || (use_pty && raw)) {
+          if (group_can_stop()) {
+            stop_with_command(!asked);
+            /* Resumed. What poll reported before the stop is stale: the
+             * shell may have read the terminal meanwhile, and a read of it
+             * now would block. Poll again, which handles the SIGCONT. */
+            continue;
+          }
+          send_msg(relay_sock, MSG_CONTINUE, 0);
+        }
       } else if (m.type == MSG_EXITED) {
         if (use_pty) {
           if (caller_out_open) write_all(1, to_caller.d, to_caller.len);

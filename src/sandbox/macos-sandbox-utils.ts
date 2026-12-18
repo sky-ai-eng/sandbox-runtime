@@ -8,7 +8,7 @@ import { buildJavaToolOptions } from './java-proxy-agent.js'
 import { pathWithProcessTools } from './macos-process-tools.js'
 import {
   findMacOSSessionHelper,
-  MISSING_SESSION_HELPER,
+  missingSessionHelper,
   packagedMacOSSessionHelper,
 } from './macos-session.js'
 import {
@@ -2095,7 +2095,16 @@ export function wrapCommandWithSandboxMacOS(
     findMacOSSessionHelper() ??
     (process.platform === 'darwin' ? null : packagedMacOSSessionHelper())
   if (sessionHelper === null) {
-    throw new Error(MISSING_SESSION_HELPER)
+    throw new Error(missingSessionHelper(sessionHelperPath))
+  }
+  // THREAT: env reads an operand holding '=' as a variable to set, so it
+  // would skip the helper and run sandbox-exec in the caller's session,
+  // where the command can read srt's environment.
+  if (sessionHelper.includes('=')) {
+    throw new Error(
+      `srt-session's path, ${sessionHelper}, contains '=', which env would ` +
+        "read as a variable: install the package under a path without '='.",
+    )
   }
 
   // Use `env` command to set environment variables - each VAR=value is a separate

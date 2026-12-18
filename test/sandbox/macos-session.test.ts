@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
 import { spawn, spawnSync } from 'node:child_process'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -10,8 +11,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { wrapCommandWithSandboxMacOS } from '../../src/sandbox/macos-sandbox-utils.js'
+import { findMacOSSessionHelper } from '../../src/sandbox/macos-session.js'
+import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 import { quote } from '../../src/utils/shell-quote.js'
-import { isMacOS } from '../helpers/platform.js'
+import { isMacOS, isWindows } from '../helpers/platform.js'
 
 /**
  * srt-session, which every macOS wrap starts its command through
@@ -102,6 +105,46 @@ describe.if(isMacOS)('macOS session helper', () => {
     expect(out).toContain('got TERM')
   }, 20_000)
 
+  it('stops only itself and the command when it is sent SIGTSTP', () => {
+    // The caller, B, leads a process group of a session whose leader, A, is
+    // B's parent, so a stop sent to B's group would stop B. B starts the
+    // wrap in its own group, stops it, and reports what stopped.
+    const caller = join(dir, 'tstp-caller.py')
+    writeFileSync(
+      caller,
+      `import os, shlex, signal, subprocess, sys
+os.setsid()
+b = os.fork()
+if b == 0:
+    os.setpgid(0, 0)
+    p = subprocess.Popen(shlex.split(sys.argv[1]), stdout=subprocess.PIPE, text=True)
+    p.stdout.readline()
+    os.kill(p.pid, signal.SIGTSTP)
+    _, st = os.waitpid(p.pid, os.WUNTRACED)
+    print("relay stopped" if os.WIFSTOPPED(st) else "relay status %d" % st, flush=True)
+    print("caller still running", flush=True)
+    os.kill(p.pid, signal.SIGCONT)
+    print("relay exit", p.wait(), flush=True)
+    os._exit(0)
+_, st = os.waitpid(b, os.WUNTRACED)
+if os.WIFSTOPPED(st):
+    print("caller stopped", flush=True)
+    os.kill(b, signal.SIGKILL)
+    os.waitpid(b, 0)
+`,
+    )
+    const result = spawnSync(
+      '/usr/bin/python3',
+      ['-I', caller, wrap('echo ready; sleep 1; echo done')],
+      { encoding: 'utf8', timeout: 20_000 },
+    )
+    expect(result.stdout.trim().split('\n')).toEqual([
+      'relay stopped',
+      'caller still running',
+      'relay exit 0',
+    ])
+  }, 30_000)
+
   it('ends the command when it is killed', async () => {
     const pidFile = join(dir, 'killed.pid')
     const child = spawn(wrap(`echo $$ > ${pidFile}; exec sleep 60`), {
@@ -157,6 +200,7 @@ describe.if(isMacOS)('macOS session helper', () => {
         "import os; print('isatty', os.isatty(0), os.isatty(1))",
       ],
       exit: ['/bin/sh', '-c', 'echo ready; read line'],
+      notty: ['/bin/sh', '-c', 'echo ready; read line; echo "got: $line"'],
       killrelay: [
         '/bin/sh',
         '-c',
@@ -195,9 +239,80 @@ describe.if(isMacOS)('macOS session helper', () => {
       'ok Ctrl-Z and fg',
       'ok resize',
       'ok pipeline without a terminal',
+      'ok a terminal that is not the controlling one',
       'ok raw mode',
       'ok terminal mode restored on exit',
       'ok terminal mode restored when the relay is killed',
     ])
   }, 180_000)
+})
+
+describe.if(isMacOS)('macOS session helper: where it is found', () => {
+  let dir: string
+  const config = (macosSessionHelperPath?: string) => ({
+    network: { allowedDomains: [], deniedDomains: [] },
+    // Not the helper's folder: it runs outside the sandbox.
+    filesystem: {
+      denyRead: [],
+      allowWrite: [join(dir, 'work')],
+      denyWrite: [],
+    },
+    ...(macosSessionHelperPath !== undefined && { macosSessionHelperPath }),
+  })
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'srt-session-path-'))
+    mkdirSync(join(dir, 'work'))
+  })
+
+  afterAll(async () => {
+    await SandboxManager.reset()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('fails to initialize when macosSessionHelperPath names no file', async () => {
+    const missing = join(dir, 'missing', 'srt-session')
+    await SandboxManager.reset()
+    const err = await SandboxManager.initialize(config(missing)).catch(
+      e => e as Error,
+    )
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toContain(
+      `srt-session was not found at ${missing} (macosSessionHelperPath).`,
+    )
+  })
+
+  it('starts the command through the helper macosSessionHelperPath names', async () => {
+    const bundled = findMacOSSessionHelper()
+    expect(bundled).not.toBeNull()
+    const shipped = join(dir, 'shipped', 'srt-session')
+    spawnSync('mkdir', ['-p', join(dir, 'shipped')])
+    spawnSync('cp', [bundled!, shipped])
+    await SandboxManager.reset()
+    await SandboxManager.initialize(config(shipped))
+    const wrapped = await SandboxManager.wrapWithSandbox('echo via-shipped')
+    expect(wrapped).toContain(`${shipped} /usr/bin/sandbox-exec`)
+    const result = spawnSync(wrapped, {
+      shell: true,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    expect(result.stdout).toBe('via-shipped\n')
+  })
+})
+
+describe.if(!isWindows)('macOS wrap: the session helper path', () => {
+  // env reads an operand holding '=' as a variable to set, and would run
+  // sandbox-exec without the helper.
+  it("refuses a helper path that holds '='", () => {
+    expect(() =>
+      wrapCommandWithSandboxMacOS({
+        command: 'true',
+        needsNetworkRestriction: false,
+        readConfig: undefined,
+        writeConfig: { allowOnly: ['/tmp'], denyWithinAllow: [] },
+        sessionHelperPath: '/opt/a=b/srt-session',
+      }),
+    ).toThrow("srt-session's path, /opt/a=b/srt-session, contains '='")
+  })
 })

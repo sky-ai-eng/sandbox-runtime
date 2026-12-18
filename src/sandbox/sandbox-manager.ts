@@ -173,8 +173,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { getJavaProxyAgentJarPathAsync } from './java-proxy-agent.js'
 import { getMacOSProcessToolsDirAsync } from './macos-process-tools.js'
 import {
-  getMacOSSessionHelperAsync,
-  MISSING_SESSION_HELPER,
+  findMacOSSessionHelper,
+  missingSessionHelper,
 } from './macos-session.js'
 import { getApplySeccompBinaryPathAsync } from './generate-seccomp-filter.js'
 
@@ -1353,10 +1353,13 @@ async function initializeSteps(
 
   if (getPlatform() === 'macos') {
     macosProcessToolsDir = (await getMacOSProcessToolsDirAsync()) ?? undefined
-    const sessionHelper = await getMacOSSessionHelperAsync()
-    stopIfReset()
+    const sessionHelper = findMacOSSessionHelper(
+      runtimeConfig.macosSessionHelperPath,
+    )
     if (sessionHelper === null) {
-      throw new Error(MISSING_SESSION_HELPER)
+      throw new Error(
+        missingSessionHelper(runtimeConfig.macosSessionHelperPath),
+      )
     }
     macosSessionHelper = sessionHelper
   }
@@ -1941,6 +1944,12 @@ function checkDependenciesCommon():
     })
     errors.push(...linuxDeps.errors)
     warnings.push(...linuxDeps.warnings)
+  } else if (platform === 'macos') {
+    // Every macOS wrap starts its command through srt-session.
+    const configured = config?.macosSessionHelperPath
+    if (findMacOSSessionHelper(configured) === null) {
+      errors.push(missingSessionHelper(configured))
+    }
   } else if (platform === 'windows') {
     let srtWin: SrtWinSpawn
     try {

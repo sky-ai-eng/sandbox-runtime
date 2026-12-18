@@ -168,6 +168,24 @@ def pipeline_without_terminal():
     term.expect(b"PROMPT> ")
 
 
+# The terminal, as standard input and output, without being the caller's
+# controlling terminal: a child that left the shell's session, as Node's
+# detached spawn does, keeps the terminal's descriptors.
+LEAVE_SESSION = (
+    "import os, sys; pid = os.fork(); "
+    "(os.setsid(), os.execv('/bin/sh', ['sh', sys.argv[1]])) "
+    "if pid == 0 else os.waitpid(pid, 0)"
+)
+
+
+def terminal_not_controlling():
+    term.send(f"/usr/bin/python3 -c \"{LEAVE_SESSION}\" {script('notty')}\r".encode())
+    term.expect(b"ready")
+    term.send(b"typed line\r")
+    term.expect(b"got: typed line")
+    term.expect(b"PROMPT> ")
+
+
 def raw_mode():
     term.send(f"sh {script('raw')}\r".encode())
     term.expect(b"raw ready")
@@ -181,6 +199,7 @@ check("Ctrl-C", ctrl_c)
 check("Ctrl-Z and fg", ctrl_z_and_fg)
 check("resize", resize)
 check("pipeline without a terminal", pipeline_without_terminal)
+check("a terminal that is not the controlling one", terminal_not_controlling)
 # Only where the sandbox lets the command change its terminal's mode.
 if os.path.exists(script("raw")):
     check("raw mode", raw_mode)
