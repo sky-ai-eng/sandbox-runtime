@@ -172,6 +172,10 @@ import { dirname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { getJavaProxyAgentJarPathAsync } from './java-proxy-agent.js'
 import { getMacOSProcessToolsDirAsync } from './macos-process-tools.js'
+import {
+  getMacOSSessionHelperAsync,
+  MISSING_SESSION_HELPER,
+} from './macos-session.js'
 import { getApplySeccompBinaryPathAsync } from './generate-seccomp-filter.js'
 
 interface HostNetworkManagerContext {
@@ -224,6 +228,12 @@ let javaAgentJarPath: string | undefined
  * commands fail in the sandbox as macOS's own do.
  */
 let macosProcessToolsDir: string | undefined
+/**
+ * srt-session, which every macOS wrap starts its command through (see
+ * macos-session.ts); undefined on other platforms. Initialization fails on
+ * macOS when it is not found.
+ */
+let macosSessionHelper: string | undefined
 // Per-session proxy auth token. Generated at proxy start, exported only into
 // the sandbox child env, checked on every CONNECT/request — so a host process
 // dialing 127.0.0.1:<proxyPort> can't reach the filter callback.
@@ -1343,7 +1353,12 @@ async function initializeSteps(
 
   if (getPlatform() === 'macos') {
     macosProcessToolsDir = (await getMacOSProcessToolsDirAsync()) ?? undefined
+    const sessionHelper = await getMacOSSessionHelperAsync()
     stopIfReset()
+    if (sessionHelper === null) {
+      throw new Error(MISSING_SESSION_HELPER)
+    }
+    macosSessionHelper = sessionHelper
   }
 
   // Start log monitor for macOS if enabled
@@ -3050,6 +3065,7 @@ async function wrapWithSandboxOnce(
         caCertPath: mitmCA?.trustBundlePath,
         javaAgentJarPath: needsNetworkProxy ? javaAgentJarPath : undefined,
         processToolsDir: macosProcessToolsDir,
+        sessionHelperPath: macosSessionHelper,
         readConfig,
         writeConfig,
         unsetEnvVars: credentialRestrictions.unsetEnvVars,
@@ -3863,6 +3879,7 @@ async function reset(): Promise<void> {
   mitmCA = undefined
   javaAgentJarPath = undefined
   macosProcessToolsDir = undefined
+  macosSessionHelper = undefined
   sentinelRegistry.clear()
   awsPairRegistry.clear()
   commandTextsByKey.clear()

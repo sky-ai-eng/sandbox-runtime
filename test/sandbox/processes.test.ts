@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,8 +11,8 @@ import { spawnAsync } from '../helpers/spawn.js'
  * What a sandboxed command can do with processes: signal only its own, and
  * with ps, pgrep, pkill, and killall list and stop only its own, on both
  * platforms. On macOS those tools are the runtime's (macos-process-tools.ts),
- * and it reads the arguments and environment only of its own processes and
- * those of its session. docs/platforms/macos.md and docs/platforms/linux.md, under Processes,
+ * and it reads the arguments and environment only of its own processes.
+ * docs/platforms/macos.md and docs/platforms/linux.md, under Processes,
  * state the same.
  */
 describe.if(isLinux || isMacOS)('Processes', () => {
@@ -142,7 +142,7 @@ describe.if(isLinux || isMacOS)('Processes', () => {
   )
 
   it.if(isMacOS)(
-    "cannot read another process's arguments or environment, but can its own process group's",
+    "cannot read another process's arguments or environment, even in its caller's process group, which it cannot join",
     async () => {
       const secret = 'srt-processes-secret'
       // bun, not a program of macOS's, whose environment macOS leaves out.
@@ -156,19 +156,28 @@ describe.if(isLinux || isMacOS)('Processes', () => {
             env: { ...process.env, SRT_PROCESSES_SECRET: `${secret}-env` },
           },
         )
-      // In a session of its own (Node's detached), so the command can neither
-      // read it nor join its group.
+      // In a session of its own (Node's detached), as the user's other
+      // programs are.
       const apart = holder(true)
-      // In this process's group, which the sandboxed command starts in: the
-      // documented exception, which a caller closes by starting the sandbox
-      // in a session of its own.
+      // In this process's group, the caller's. macOS leaves a process's own
+      // group readable, and the command could join this group if it were in
+      // this session.
       const grouped = holder(false)
+      const callersGroup = spawnSync('/bin/ps', [
+        '-o',
+        'pgid=',
+        '-p',
+        String(process.pid),
+      ])
+        .stdout.toString()
+        .trim()
       try {
         await new Promise(resolve => setTimeout(resolve, 300))
         // CTL_KERN, KERN_PROCARGS2: a process's arguments and environment.
-        const read = `import ctypes, sys
+        // Then setpgid into the caller's group, and the reads again.
+        const read = `import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
-for pid in map(int, sys.argv[1:]):
+def read(pid):
     mib = (ctypes.c_int * 3)(1, 49, pid)
     size = ctypes.c_size_t(1 << 20)
     buf = ctypes.create_string_buffer(size.value)
@@ -176,18 +185,33 @@ for pid in map(int, sys.argv[1:]):
         print(pid, "refused", ctypes.get_errno())
     else:
         data = buf.raw[: size.value]
-        print(pid, "read", b"${secret}-arg" in data, b"${secret}-env" in data, b"sleep" in data)`
+        print(pid, "read", b"${secret}-arg" in data, b"${secret}-env" in data, b"sleep" in data)
+group, pids = int(sys.argv[1]), [int(p) for p in sys.argv[2:]]
+for pid in pids:
+    read(pid)
+try:
+    os.setpgid(0, group)
+    print("joined")
+except OSError as e:
+    print("join refused", e.errno)
+for pid in pids:
+    read(pid)`
         const result = await run(
-          `sleep 60 & python3 -c '${read}' ${apart.pid} ${grouped.pid} $!; kill $!`,
+          `sleep 60 & python3 -c '${read}' ${callersGroup} ${apart.pid} ${grouped.pid} $!; kill $!`,
         )
 
         expect(result.stderr).toBe('')
         const lines = result.stdout.trim().split('\n')
-        // EPERM.
+        // EPERM for both, the caller's group included.
         expect(lines[0]).toBe(`${apart.pid} refused 1`)
-        expect(lines[1]).toBe(`${grouped.pid} read True True False`)
+        expect(lines[1]).toBe(`${grouped.pid} refused 1`)
         // Its own processes stay readable.
         expect(lines[2]).toMatch(/^\d+ read False False True$/)
+        // The command runs in a session of its own, so setpgid refuses the
+        // caller's group with EPERM, and the reads stay refused.
+        expect(lines[3]).toBe('join refused 1')
+        expect(lines[4]).toBe(`${apart.pid} refused 1`)
+        expect(lines[5]).toBe(`${grouped.pid} refused 1`)
       } finally {
         apart.kill()
         grouped.kill()

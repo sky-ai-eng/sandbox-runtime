@@ -896,6 +896,13 @@ jobs:
           name: macos-process-tools
           path: vendor/macos-process-tools/bin
           if-no-files-found: error
+      # The same, for vendor/macos-session.
+      - run: npm run build:macos-session
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: macos-session
+          path: vendor/macos-session/bin
+          if-no-files-found: error
 
   pack:
     name: Pack
@@ -1213,6 +1220,11 @@ jobs:
           name: macos-process-tools
           path: vendor/macos-process-tools/bin
       - run: chmod +x vendor/macos-process-tools/bin/*
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: macos-session
+          path: vendor/macos-session/bin
+      - run: chmod +x vendor/macos-session/bin/*
 
       # Only tsc may run from node_modules beside the binaries downloaded
       # above. A git dependency runs its code on install even with
@@ -1240,10 +1252,10 @@ jobs:
           echo "::group::tarball contents"
           echo "$LIST"
           echo "::endgroup::"
-          for f in vendor/srt-win/x64/srt-win.exe vendor/srt-win/arm64/srt-win.exe vendor/seccomp/x64/apply-seccomp vendor/seccomp/arm64/apply-seccomp vendor/java-proxy-agent/srt-proxy-agent.jar vendor/macos-process-tools/bin/ps vendor/macos-process-tools/bin/pgrep vendor/macos-process-tools/bin/pkill vendor/macos-process-tools/bin/killall; do
+          for f in vendor/srt-win/x64/srt-win.exe vendor/srt-win/arm64/srt-win.exe vendor/seccomp/x64/apply-seccomp vendor/seccomp/arm64/apply-seccomp vendor/java-proxy-agent/srt-proxy-agent.jar vendor/macos-process-tools/bin/ps vendor/macos-process-tools/bin/pgrep vendor/macos-process-tools/bin/pkill vendor/macos-process-tools/bin/killall vendor/macos-session/bin/srt-session; do
             grep -q "^package/$f$" <<<"$LIST" || { echo "::error::missing $f in tarball"; exit 1; }
           done
-          if grep -qE '^package/vendor/(srt-win-src|seccomp-src|java-proxy-agent-src|macos-process-tools-src)/' <<<"$LIST"; then
+          if grep -qE '^package/vendor/(srt-win-src|seccomp-src|java-proxy-agent-src|macos-process-tools-src|macos-session-src)/' <<<"$LIST"; then
             echo "::error::source dirs leaked into tarball"; exit 1
           fi
           if grep -q '^package/dist/vendor/' <<<"$LIST"; then

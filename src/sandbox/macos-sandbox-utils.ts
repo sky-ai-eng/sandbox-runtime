@@ -7,6 +7,11 @@ import { whichSync } from '../utils/which.js'
 import { buildJavaToolOptions } from './java-proxy-agent.js'
 import { pathWithProcessTools } from './macos-process-tools.js'
 import {
+  findMacOSSessionHelper,
+  MISSING_SESSION_HELPER,
+  packagedMacOSSessionHelper,
+} from './macos-session.js'
+import {
   normalizePathForSandbox,
   generateProxyEnvVars,
   buildPosixGitSafeDirEnv,
@@ -73,6 +78,12 @@ export interface MacOSSandboxParams {
    * first on the command's PATH.
    */
   processToolsDir?: string
+  /**
+   * srt-session, which starts the command in a session of its own (see
+   * macos-session.ts). Found next to the package when left out; on macOS
+   * the wrap fails when it is not found.
+   */
+  sessionHelperPath?: string
   /** Environment variable names to unset for the sandboxed child (env -u) */
   unsetEnvVars?: string[]
   /** Environment variables to set for the sandboxed child (env NAME=VALUE) */
@@ -1539,9 +1550,8 @@ function generateSandboxProfile({
     // directory. kern.proc.all still gives every process's pid, parent, uid,
     // and 16-character name. macOS does not apply it to the processes of the
     // command's own process group, and the command can join any other group
-    // of its session with setpgid, so the processes of its session stay
-    // readable: the caller's included, unless the caller gave the sandbox a
-    // session of its own (measured on macOS 27).
+    // of its session with setpgid, so the wrap starts the command in a
+    // session of its own (macos-session.ts); measured on macOS 27.
     // docs/platforms/macos.md#processes says what it sees. It
     // carries no log tag, so the violation monitor does not report it: one
     // `lsof -i` is refused once for every process the user runs, which would
@@ -1890,6 +1900,7 @@ export function wrapCommandWithSandboxMacOS(
     caCertPath,
     javaAgentJarPath,
     processToolsDir,
+    sessionHelperPath,
     allowUnixSockets,
     allowAllUnixSockets,
     allowLocalBinding,
@@ -2072,6 +2083,21 @@ export function wrapCommandWithSandboxMacOS(
     ([name, value]) => `${name}=${value}`,
   )
 
+  // After env, so srt-session starts with the environment the command
+  // gets, withheld credentials already dropped: the command can read its
+  // monitor's environment, the one process of its session outside the
+  // sandbox.
+  // On another platform a macOS wrap is never run, only read by the tests
+  // that check the profile on every host, so it names the helper where a
+  // package holds it.
+  const sessionHelper =
+    sessionHelperPath ??
+    findMacOSSessionHelper() ??
+    (process.platform === 'darwin' ? null : packagedMacOSSessionHelper())
+  if (sessionHelper === null) {
+    throw new Error(MISSING_SESSION_HELPER)
+  }
+
   // Use `env` command to set environment variables - each VAR=value is a separate
   // argument that quote() escapes properly, avoiding shell quoting issues
   const wrappedCommand = quote([
@@ -2079,6 +2105,7 @@ export function wrapCommandWithSandboxMacOS(
     ...unsetEnvArgs,
     ...setEnvArgs,
     ...proxyEnvArgs,
+    sessionHelper,
     '/usr/bin/sandbox-exec',
     '-p',
     profile,

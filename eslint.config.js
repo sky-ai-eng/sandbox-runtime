@@ -5,6 +5,19 @@ import pluginNode from 'eslint-plugin-n'
 import pluginImport from 'eslint-plugin-import'
 import prettierRecommended from 'eslint-plugin-prettier/recommended'
 
+// Files outside every tsconfig, linted in typescript-eslint's default project.
+const defaultProject = [
+  'eslint.config.js',
+  'test/fixtures/tunnel-ends.mjs',
+  'test/utils/which-node-test.mjs',
+  'vendor/build-common.ts',
+  'vendor/seccomp/build.ts',
+  'vendor/srt-win/build.ts',
+  'vendor/java-proxy-agent/build.ts',
+  'vendor/macos-process-tools/build.ts',
+  'vendor/macos-session/build.ts',
+]
+
 export default [
   {
     ignores: ['node_modules/', 'dist/', '**/*.d.ts'],
@@ -19,16 +32,10 @@ export default [
     languageOptions: {
       parserOptions: {
         projectService: {
-          allowDefaultProject: [
-            'eslint.config.js',
-            'test/fixtures/tunnel-ends.mjs',
-            'test/utils/which-node-test.mjs',
-            'vendor/build-common.ts',
-            'vendor/seccomp/build.ts',
-            'vendor/srt-win/build.ts',
-            'vendor/java-proxy-agent/build.ts',
-            'vendor/macos-process-tools/build.ts',
-          ],
+          allowDefaultProject: defaultProject,
+          // Each entry names one file, so this admits exactly those.
+          maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING:
+            defaultProject.length,
         },
         tsconfigRootDir: import.meta.dirname,
       },
