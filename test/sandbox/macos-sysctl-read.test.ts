@@ -119,6 +119,22 @@ describe.if(isMacOS)('allowSysctlRead', () => {
     )
   }, 30_000)
 
+  it("leaves the arguments of the command's own processes readable", async () => {
+    const own = `sleep 61 >/dev/null 2>&1 & c=$!
+      sleep 0.3
+      python3 -c '${READ_ARGUMENTS}' $c
+      ps -o args= -p $c
+      [ "$(pgrep -x -f 'sleep 61')" = $c ] && echo found
+      kill $c`
+    await SandboxManager.initialize(config())
+    const unset = output(await SandboxManager.wrapWithSandbox(own))
+    // From KERN_PROCARGS2 on, which ps and pgrep read.
+    expect(unset.split('\n').slice(1)).toEqual(['0 0', 'sleep 61', 'found'])
+
+    SandboxManager.updateConfig(config([LISTED]))
+    expect(output(await SandboxManager.wrapWithSandbox(own))).toBe(unset)
+  }, 30_000)
+
   it.if(process.arch === 'arm64')(
     'is not needed to read whether the CPU has NEON',
     async () => {

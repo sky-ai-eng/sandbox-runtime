@@ -55,7 +55,7 @@ List the narrowest prefix that works, and no name whose callers send it secrets.
 
 ## `allowSysctlRead` (macOS)
 
-A sysctl listed in `allowSysctlRead` can describe the whole machine and not only the command: `net.inet.tcp.pcblist_n`, for example, lists the TCP connections of every process.
+A sysctl listed in `allowSysctlRead` can describe the whole machine, not only the command.
 
 ## Other processes (macOS)
 

@@ -1737,7 +1737,7 @@ function generateSandboxProfile({
     '  (sysctl-name "hw.ncpu")',
     '  (sysctl-name "hw.nperflevels")',
     // Whether the CPU has NEON. Qt 6.2 to 6.8 ends at startup on Apple Silicon
-    // when the read is refused.
+    // when the read is refused, according to its source (qsimd.cpp).
     '  (sysctl-name "hw.optional.neon")',
     '  (sysctl-name "hw.packages")',
     '  (sysctl-name "hw.pagesize_compat")',
@@ -1790,8 +1790,10 @@ function generateSandboxProfile({
             name => `(allow sysctl-read (sysctl-name ${escapePath(name)}))`,
           ),
           // THREAT: another process's arguments and environment can hold a
-          // secret, such as an exported API key. The configuration schema
-          // refuses these names, but initialize() does not run it.
+          // secret, such as an exported API key. The process-info deny above
+          // is what refuses that read. This is a second layer, for names that
+          // the configuration schema refuses and initialize(), which does not
+          // run it, lets through.
           `(deny sysctl-read (sysctl-name-prefix ${escapePath(PROCESS_ARGUMENTS_SYSCTL_PREFIX)}) (with message "${logTag}"))`,
         ]
       : []),
