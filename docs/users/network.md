@@ -14,7 +14,7 @@ Allowed traffic uses two proxies that `srt` runs on the host: an HTTP proxy for 
 | `network.allowLocalBinding`   | boolean                 | `false` | Let the command use local ports directly.                                                                                     |
 | `network.allowLocalPorts`     | number array            | `[]`    | macOS only: `localhost` ports the command may connect to directly.                                                            |
 
-An entry may end in `:port` (`api.example.com:443`, `*.example.com:8443`) to match only that destination port. Without a port, an entry matches any port. IPv6 literals must be bracketed (`[::1]`, `[2001:db8::1]:443`). An unbracketed entry with several colons is rejected.
+An entry may end in `:port` (`api.example.com:443`, `*.example.com:8443`) to match only that destination port. Without a port, an entry matches any port. IPv6 literals must be bracketed (`[::1]`, `[2001:db8::1]:443`). An unbracketed entry with several colons is rejected. A private address, such as `10.0.0.5:8080`, is allowed or refused like any other host.
 
 Entries and destinations are compared as hosts, not as text: case, `bücher.example` for `xn--bcher-kva.example`, `127.1` for `127.0.0.1`, and a dot at the end of the destination make no difference. The same goes for `tlsTerminate.excludeDomains`, `mitmProxy.domains`, and `injectHosts`. An entry no host can match (`evil.com,other.com`) is rejected, and a destination that is not a valid host (`evil.com..`) is refused.
 
