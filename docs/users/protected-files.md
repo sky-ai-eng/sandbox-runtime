@@ -78,7 +78,8 @@ Below the working directory, only what exists when the command is wrapped is pro
 - **One long-lived process is protected only for what existed when it started.** If you wrap a shell or an agent once and let it run, nothing it creates below the working directory is protected for as long as it runs.
 - **Deeper paths are not protected.** A repository further down than the search depth can have a hook written in it.
 - **Paths inside `node_modules` are not protected.**
-- **A symlink at a protected name is not protected** (a repository's `.git/modules` that is a symlink is followed), and neither is the repository that a `.git` file below the working directory points to (a worktree's, or a submodule's outside `.git/modules/`).
+- **A symlink at a protected name is not protected**, and neither is the repository that a `.git` file below the working directory points to (a worktree's, or a submodule's outside `.git/modules/`).
+- **On Linux, a `.git/modules` that is a symlink is protected only while the folders it leads to can be read.** The submodules' repositories there are protected. But a command can `chmod 000` one of those folders, and the next command can then write a hook in it. macOS does not have this limit.
 
 The working directory itself has none of these limits. Its shell files, `.vscode/`, and the other names above are protected whether or not they exist. Where one of them, or the `.claude` or `.git` that holds it, is a symlink, the path it leads to is protected. On macOS it cannot be turned into a repository by a sandboxed `git init`. On Linux it can, and the next command protects the new repository's hooks and config.
 
