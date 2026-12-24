@@ -1328,9 +1328,14 @@ async function initializeSteps(
 
   // Before anything is looked for on PATH, which starts with the dependencies.
   if (getPlatform() !== 'windows') {
-    noteCommandWrites(
-      runtimeConfig.filesystem.disabled ? undefined : getFsWriteConfig(),
-    )
+    try {
+      noteCommandWrites(
+        runtimeConfig.filesystem.disabled ? undefined : getFsWriteConfig(),
+      )
+    } catch {
+      // Paths that cannot be read are refused at the wrap. Until then every
+      // path this user can write counts as one a command may.
+    }
   }
 
   // Check dependencies
