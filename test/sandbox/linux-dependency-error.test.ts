@@ -211,7 +211,9 @@ describe('uid0SandboxError', () => {
       '--dev-bind',
       '/',
       '/',
-      'true',
+      '/bin/sh',
+      '-c',
+      ':',
     ])
   })
 
