@@ -16,6 +16,10 @@ Without the [profile read grant](profile-read.md), the sandbox cannot open tools
 
 Passing them in `wrapWithSandbox`'s `customConfig` throws. Grants are made once per session at `initialize()`, so set them in the config you pass there. Per-exec denies work.
 
+## `allowRead` follows links
+
+An `allowRead` entry opens what its path leads to when `initialize()` runs, through any junction or symbolic link on it. That includes one that a command of an earlier session left in a folder it could write.
+
 ## `proxyAuthToken` is visible in the runner's command line
 
 Any local principal that can open the runner process for `PROCESS_QUERY_LIMITED_INFORMATION` can read the token, because the proxy environment (`http_proxy=http://srt:<token>@127.0.0.1:…`) is passed as `--env` arguments. This is generally acceptable on a single-user machine. On a shared host, assume other principals in the same session can reach the proxy allowlist.

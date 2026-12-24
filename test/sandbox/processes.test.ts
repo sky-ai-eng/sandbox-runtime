@@ -37,6 +37,11 @@ describe.if(isLinux || isMacOS)('Processes', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
+  // A process has its caller's name until it runs `sleep`, which takes a
+  // while on a busy machine.
+  const untilAsleep = (pid: string): string =>
+    `until [ "$(ps -o comm= -p ${pid})" = sleep ]; do sleep 0.05; done`
+
   async function run(command: string) {
     const wrapped = await SandboxManager.wrapWithSandbox(command)
     expect(wrapped).not.toBe(command)
@@ -74,6 +79,7 @@ describe.if(isLinux || isMacOS)('Processes', () => {
   it('lists only its own processes', async () => {
     const result = await run(
       `sleep 60 >/dev/null 2>&1 & echo "own $!"
+       ${untilAsleep('$!')}
        echo "pgrep $(pgrep -x sleep)"
        ps -e -o pid=
        kill $!`,
@@ -94,13 +100,15 @@ describe.if(isLinux || isMacOS)('Processes', () => {
   it('stops only its own processes with pkill, and on macOS killall', async () => {
     const killall = isMacOS
       ? `sleep 60 >/dev/null 2>&1 & c=$!
+       ${untilAsleep('$c')}
        killall sleep; echo "killall $?"
        wait $c 2>/dev/null; kill -0 $c 2>/dev/null || echo "c stopped"`
       : ''
     const result = await run(
       `sleep 60 >/dev/null 2>&1 & a=$!
        perl -MPOSIX -e 'setsid(); exec "sleep", "60"' >/dev/null 2>&1 & b=$!
-       sleep 0.3
+       ${untilAsleep('$a')}
+       ${untilAsleep('$b')}
        pkill -x sleep; echo "pkill $?"
        wait $a $b 2>/dev/null
        kill -0 $a 2>/dev/null || echo "a stopped"

@@ -135,6 +135,7 @@ import {
   normalizePathForSandbox,
   removeTrailingGlobSuffix,
   walkGlobPatternSteps,
+  whereItLeads,
   workingDirectory,
   type GlobWalkListings,
   type Steps,
@@ -1844,9 +1845,11 @@ async function initializeSteps(
       // JVMs read neither HTTPS_PROXY nor its credential; the agent bridges
       // both. Resolved once here, advertised via JAVA_TOOL_OPTIONS per command.
       // Async: the global-npm fallback spawns `npm root -g`.
+      const jar = await getJavaProxyAgentJarPathAsync(config.javaAgentJarPath)
       javaAgentJarPath =
-        (await getJavaProxyAgentJarPathAsync(config.javaAgentJarPath)) ??
-        undefined
+        jar === null || jar === config.javaAgentJarPath
+          ? (jar ?? undefined)
+          : whereItLeads(jar)
       stopIfReset()
       // Leaves are minted lazily per-CONNECT (after this point), so setting
       // the CDP URL now means every leaf carries it. See MitmCA.crlUrl.
@@ -3018,12 +3021,16 @@ async function wrapWithSandboxOnce(
     if (expandedAllowRead === REPLACED) return startOver()
     // The TLS-termination CA cert and the trust bundle the env vars point at
     // (NODE_EXTRA_CA_CERTS etc.) must be readable by the child, even if their
-    // paths fall under a user-configured denyRead or credential entry.
+    // paths fall under a user-configured denyRead or credential entry. One the
+    // library placed is named by its real path. One the settings name is not
+    // followed through a link that a command can replace, as an allowRead entry
+    // is not.
     const ownAllowWithinDeny: string[] = []
     if (mitmCA) {
-      ownAllowWithinDeny.push(mitmCA.trustBundlePath)
-      if (!holdsPrivateKey(mitmCA.certPem)) {
-        ownAllowWithinDeny.push(mitmCA.certPath)
+      const { trustBundlePath, certPath, certPem, ephemeral } = mitmCA
+      ownAllowWithinDeny.push(whereItLeads(trustBundlePath))
+      if (!holdsPrivateKey(certPem)) {
+        ownAllowWithinDeny.push(ephemeral ? whereItLeads(certPath) : certPath)
       }
     }
     // Likewise the JVM proxy agent jar JAVA_TOOL_OPTIONS points at, and the
@@ -3032,7 +3039,7 @@ async function wrapWithSandboxOnce(
       ownAllowWithinDeny.push(javaAgentJarPath)
     }
     if (macosProcessToolsDir) {
-      ownAllowWithinDeny.push(macosProcessToolsDir)
+      ownAllowWithinDeny.push(whereItLeads(macosProcessToolsDir))
     }
     expandedAllowRead.push(...ownAllowWithinDeny)
     const reExposedPaths = reExposedBy(

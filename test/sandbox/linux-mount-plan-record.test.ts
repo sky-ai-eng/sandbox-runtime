@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'bun:test'
+import { describe, it, expect, beforeEach, afterEach } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import {
   mkdirSync,
@@ -14,6 +14,7 @@ import {
   wrapCommandWithSandboxLinux,
   cleanupBwrapMountPoints,
 } from '../../src/sandbox/linux-sandbox-utils.js'
+import { forgetCommandWrites } from '../../src/sandbox/host-programs.js'
 import { beforeEachScanListing } from '../helpers/mandatory-scan.js'
 import { isLinux } from '../helpers/platform.js'
 import { countMounts } from '../helpers/bwrap-argv.js'
@@ -33,6 +34,8 @@ describe.if(isLinux)('Linux sandbox — mount-plan record and ordering', () => {
   const BOOTED = 'BOOTED'
 
   const created: string[] = []
+  // What another test let a command write says nothing of the links here.
+  beforeEach(forgetCommandWrites)
   afterEach(() => {
     cleanupBwrapMountPoints({ force: true })
     for (const dir of created.splice(0)) {
@@ -513,15 +516,19 @@ describe.if(isLinux)('Linux sandbox — mount-plan record and ordering', () => {
     const proj = tempTree({ 'real/.env.example': 'ok' })
     symlinkSync(join(proj, 'real'), join(proj, 'link'))
     const file = join(proj, 'real/.env.example')
-    const wrapped = await wrapCommandWithSandboxLinux({
-      ...baseParams,
-      readConfig: {
-        denyOnly: [file],
-        allowWithinDeny: [join(proj, 'link/.env.example')],
-      },
-      writeConfig: { allowOnly: [proj], denyWithinAllow: [] },
-    })
-    expect(wrapped).not.toContain(`--ro-bind /dev/null ${file}`)
+    const wrapWritable = (writable: string): Promise<string> =>
+      wrapCommandWithSandboxLinux({
+        ...baseParams,
+        readConfig: {
+          denyOnly: [file],
+          allowWithinDeny: [join(proj, 'link/.env.example')],
+        },
+        writeConfig: { allowOnly: [writable], denyWithinAllow: [] },
+      })
+    const mask = `--ro-bind /dev/null ${file}`
+    expect(await wrapWritable(join(proj, 'real'))).not.toContain(mask)
+    // Not through one that a command can replace.
+    expect(await wrapWritable(proj)).toContain(mask)
   })
 
   it('still hides a root child under a root deny when an allowRead entry is a symlink to it', async () => {

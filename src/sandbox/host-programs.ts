@@ -8,6 +8,8 @@ import {
   containsGlobChars,
   globPatternBaseDir,
   isAtOrUnder,
+  isStrictlyUnder,
+  macOSPathKey,
   normalizePathForSandbox,
   pathSpellings,
 } from './sandbox-utils.js'
@@ -34,6 +36,18 @@ const commandWrites = new Map<string, number>()
 /** How many configurations count. With none, no write path is known. */
 let configsNoted = 0
 
+/** What `config` lets a command write, as {@link commandWrites} has it. */
+function writePathsOf(config: FsWriteRestrictionConfig): Set<string> {
+  return new Set(
+    writeRootsOf(config).flatMap(root =>
+      // Only Seatbelt takes a pattern. It is judged by the directory it is in.
+      getPlatform() === 'macos' && containsGlobChars(root)
+        ? [globPatternBaseDir(normalizePathForSandbox(root)) || '/']
+        : pathSpellings(normalizePathForSandbox(root, { literal: true })),
+    ),
+  )
+}
+
 /**
  * Counts what `config` lets a command write, until the function it returns is
  * called. For a configuration that has wrapped a command that is never.
@@ -43,14 +57,7 @@ let configsNoted = 0
 export function noteCommandWrites(
   config: FsWriteRestrictionConfig | undefined,
 ): () => void {
-  const roots = new Set(
-    (config ? writeRootsOf(config) : []).flatMap(root =>
-      // Only Seatbelt takes a pattern. It is judged by the directory it is in.
-      getPlatform() === 'macos' && containsGlobChars(root)
-        ? [globPatternBaseDir(normalizePathForSandbox(root)) || '/']
-        : pathSpellings(normalizePathForSandbox(root, { literal: true })),
-    ),
-  )
+  const roots = config ? writePathsOf(config) : []
   const count = (by: 1 | -1): void => {
     configsNoted += by
     for (const root of roots) {
@@ -75,6 +82,14 @@ export function noteSessionWrites(
   dropSessionWrites = drop
 }
 
+/** Forgets what commands were let write. For tests alone, which share a
+ * process: a command that ran can have left a link wherever it could write. */
+export function forgetCommandWrites(): void {
+  commandWrites.clear()
+  configsNoted = 0
+  dropSessionWrites = () => {}
+}
+
 /** Where the system keeps its programs. A command that may write these has
  * every program of the host to replace, so they are not refused. */
 const SYSTEM_PROGRAM_DIRS = ['/usr/bin', '/bin', '/usr/sbin', '/sbin']
@@ -95,6 +110,34 @@ function changeable(name: string, root: string): boolean {
       }
     }
     if (at === root || at === '/') return false
+  }
+}
+
+/**
+ * Judges whether a command could have put a link where it is, or could put
+ * another there: one wrapped with `config`, or any wrapped before. With no
+ * `config` nothing is kept from a command. A link is named by its real
+ * directory and its name, as {@link wayTo} names it.
+ */
+export function linkJudge(
+  config: FsWriteRestrictionConfig | undefined,
+): (link: string) => boolean {
+  const onMacOS = getPlatform() === 'macos'
+  // What bubblewrap binds writable cannot itself be replaced.
+  const covers = onMacOS
+    ? (root: string, link: string): boolean =>
+        isAtOrUnder(macOSPathKey(link), macOSPathKey(root))
+    : (root: string, link: string): boolean => isStrictlyUnder(link, root)
+  let roots: string[] | undefined
+  return link => {
+    roots ??= config
+      ? [...writePathsOf(config), ...commandWrites.keys()]
+      : ['/']
+    try {
+      return roots.some(root => covers(root, link) && changeable(link, root))
+    } catch {
+      return true
+    }
   }
 }
 

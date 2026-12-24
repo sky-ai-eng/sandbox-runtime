@@ -12,6 +12,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { forgetCommandWrites } from '../../src/sandbox/host-programs.js'
 import { wrapCommandWithSandboxMacOS } from '../../src/sandbox/macos-sandbox-utils.js'
 import type { SandboxRuntimeConfig } from '../../src/sandbox/sandbox-config.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
@@ -35,6 +36,7 @@ let root: string
 const savedCwd = process.cwd()
 
 beforeEach(() => {
+  forgetCommandWrites()
   root = realpathSync(mkdtempSync(join(tmpdir(), 'backslash-')))
 })
 

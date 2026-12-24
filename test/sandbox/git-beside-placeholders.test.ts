@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   unlinkSync,
@@ -269,9 +270,18 @@ describe.if(isLinux && bwrapCanNamespace())(
     })
 
     it('are all removed when a program outside changed one of them', async () => {
-      const descriptors = () => readdirSync('/proc/self/fd').length
-      const before = descriptors()
+      // Those of the mount points. The process has others, which come and go.
+      const held = () =>
+        readdirSync('/proc/self/fd').flatMap(fd => {
+          try {
+            const at = readlinkSync(`/proc/self/fd/${fd}`)
+            return at.startsWith(`${REPO}/`) ? [at] : []
+          } catch {
+            return []
+          }
+        })
       await wrap('true')
+      expect(held()).not.toEqual([])
       utimesSync('.env', 1, 1)
       chmodSync('.env', 0o600)
 
@@ -279,7 +289,7 @@ describe.if(isLinux && bwrapCanNamespace())(
 
       expect(readdirSync('.').sort()).toEqual(['.git', 'sub'])
       expect(readdirSync('sub')).toEqual(['tracked'])
-      expect(descriptors()).toBe(before)
+      expect(held()).toEqual([])
     })
 
     it('works below a path longer than the address of a socket', async () => {
