@@ -8,6 +8,7 @@ import prettierRecommended from 'eslint-plugin-prettier/recommended'
 // Files outside every tsconfig, linted in typescript-eslint's default project.
 const defaultProject = [
   'eslint.config.js',
+  'test/fixtures/opaque-tunnels.mjs',
   'test/fixtures/tunnel-ends.mjs',
   'test/utils/which-node-test.mjs',
   'vendor/build-common.ts',
