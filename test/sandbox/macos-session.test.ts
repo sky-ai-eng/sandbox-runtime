@@ -219,10 +219,12 @@ if os.WIFSTOPPED(st):
         '-c',
         "import os,getpass; print('isatty', os.isatty(0), os.isatty(1)); s=os.get_terminal_size(0); print('size', s.columns, s.lines); print('secret length', len(getpass.getpass('Password: ')))",
       ],
+      // Short sleeps, not one `wait`: a signal that arrives just before bash
+      // 3.2 starts to wait runs its trap only when the wait is over.
       intr: [
         '/bin/sh',
         '-c',
-        'trap "echo got INT; exit 4" INT; echo ready; sleep 30 & wait',
+        'trap "echo got INT; exit 4" INT; echo ready; while :; do sleep 0.1; done',
       ],
       suspend: ['/bin/sh', '-c', 'echo ready; read line; echo "read: $line"'],
       resize: [
