@@ -4,6 +4,7 @@ import { quote } from './utils/shell-quote.js'
 import { Command, InvalidArgumentError } from 'commander'
 import { SandboxManager } from './index.js'
 import type { SandboxRuntimeConfig } from './sandbox/sandbox-config.js'
+import { withFixedInjectHosts } from './sandbox/credential-inject-hosts.js'
 import { spawn, type ChildProcess } from 'child_process'
 import { logForDebugging } from './utils/debug.js'
 import { loadConfig, loadConfigFromString } from './utils/config-loader.js'
@@ -646,9 +647,21 @@ async function main(): Promise<void> {
           const interrupt = (signal: NodeJS.Signals): void =>
             interrupted.abort(new Error(`interrupted by ${signal}`))
           for (const signal of ENDING_SIGNALS) process.once(signal, interrupt)
+          // What the command started with. Its credentials, and the hosts
+          // each is injected at, are not the control fd's to change.
+          let started: Pick<SandboxRuntimeConfig, 'credentials'> | undefined
           const aboutToSpawn = (): void => {
             interrupted.signal.throwIfAborted()
             for (const signal of ENDING_SIGNALS) process.off(signal, interrupt)
+            const wrappedWith = SandboxManager.getConfig()
+            started = {
+              credentials:
+                wrappedWith?.credentials &&
+                withFixedInjectHosts(
+                  wrappedWith.credentials,
+                  wrappedWith.network.allowedDomains,
+                ),
+            }
           }
 
           // Initialize sandbox with config
@@ -680,10 +693,20 @@ async function main(): Promise<void> {
                 logForDebugging(
                   `Config updated from control fd: ${JSON.stringify(update.config)}`,
                 )
+                const { credentials } = started ?? update.config
                 // One read while the command is still being wrapped decides
                 // what it is wrapped with.
                 SandboxManager.updateConfig(
-                  protectSettingsFiles(update.config, configPath),
+                  protectSettingsFiles(
+                    {
+                      ...update.config,
+                      credentials: credentials && {
+                        ...credentials,
+                        sigv4: update.config.credentials?.sigv4,
+                      },
+                    },
+                    configPath,
+                  ),
                 )
               } else if (update.kind === 'invalid') {
                 // The caller has to learn its update was dropped, and which

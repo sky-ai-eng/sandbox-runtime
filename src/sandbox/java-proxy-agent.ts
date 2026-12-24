@@ -99,6 +99,8 @@ function findGlobalJar(globalBases: string[]): string | null {
  * appended (e.g. macOS's -Djava.net.preferIPv4Stack=true). The parent's
  * own JAVA_TOOL_OPTIONS is preserved unless that var is on the
  * credential-deny list, in which case it is dropped so the deny holds.
+ * `inherited` is what the child would see without this: the masked value
+ * when the variable is masked, never the host's.
  * Flags already present in the inherited value are not duplicated.
  * Returns undefined when there is nothing to set.
  */

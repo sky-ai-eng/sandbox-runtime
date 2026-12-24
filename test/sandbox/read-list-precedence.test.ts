@@ -344,16 +344,16 @@ describe.if(!isWindows)('precedence between the read lists', () => {
 
     for (const kind of ['denyRead', 'credential deny'] as const) {
       it(`${kind} on their folders: they are readable, what lies beside them is not`, async () => {
-        const { trustBundlePath, certPath, keyPath } =
-          SandboxManager.getMitmCA()!
+        const { trustBundlePath, certPath } = SandboxManager.getMitmCA()!
         for (const own of [trustBundlePath, certPath, JAR]) {
           expect(await reading(`head -c 10 '${own}'`, kind, dirname(own))).toBe(
             readFileSync(own, 'utf8').slice(0, 10),
           )
         }
-        expect(dirname(keyPath)).toBe(dirname(certPath))
+        const beside = join(dirname(certPath), 'beside')
+        writeFileSync(beside, CONTENT)
         expect(
-          await reading(`echo ran; cat '${keyPath}'`, kind, dirname(certPath)),
+          await reading(`echo ran; cat '${beside}'`, kind, dirname(certPath)),
         ).toBe('ran\n')
       })
 

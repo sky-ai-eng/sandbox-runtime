@@ -80,6 +80,12 @@ export interface LinuxSandboxParams {
    * sandbox cannot write the bind sources even if allowWrite covers it.
    */
   maskedFileStoreDir?: string
+  /**
+   * Paths denied because no mask can stand in for them. Applied when there
+   * is no `readConfig` (`filesystem.disabled`), as the masks are; a
+   * `readConfig` lists them itself.
+   */
+  degradeToDenyPaths?: readonly string[]
   enableWeakerNestedSandbox?: boolean
   /** Lets the command undo the write denies: see {@link NESTED_USERNS_ENV}. */
   allowNestedUserNamespaces?: boolean
@@ -2088,6 +2094,7 @@ async function generateFilesystemArgs(
   writeConfig: FsWriteRestrictionConfig | undefined,
   maskedFileBinds: Array<{ realPath: string; fakePath: string }> | undefined,
   maskedFileStoreDir: string | undefined,
+  degradeToDenyPaths: readonly string[] = [],
   mandatoryDenySearchDepth: number = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   allowGitConfig = false,
   allowGitmodules = false,
@@ -2249,7 +2256,9 @@ async function generateFilesystemArgs(
     ))
   // The denyOnly entries that are credential denies, as they are spelled
   // there, and what may be an exception to a read deny of either kind.
-  const credentialDenies = new Set(readConfig?.credentialDenyOnly)
+  const credentialDenies = new Set(
+    readConfig ? readConfig.credentialDenyOnly : degradeToDenyPaths,
+  )
   const readExceptionsTo = (isCredential: boolean): string[] =>
     isCredential ? ownReadAllowPaths() : readAllowPaths()
   // What the read section mounts for one denyRead entry: a tmpfs (directory)
@@ -2343,9 +2352,9 @@ async function generateFilesystemArgs(
   let readDenyEntriesMemo: string[] | undefined
   const readDenyEntries = (): string[] => {
     if (readDenyEntriesMemo !== undefined) return readDenyEntriesMemo
-    if (!readConfig) return []
     const entries: string[] = []
-    for (const p of readConfig.denyOnly || []) {
+    const denied = readConfig ? readConfig.denyOnly : degradeToDenyPaths
+    for (const p of denied || []) {
       if (normalizePathForSandbox(p, { literal: true }) !== '/') {
         entries.push(p)
         continue
@@ -2372,7 +2381,7 @@ async function generateFilesystemArgs(
         if (isCredential) credentialDenies.add('/' + child)
       }
     }
-    if (fs.existsSync('/etc/ssh/ssh_config.d')) {
+    if (readConfig && fs.existsSync('/etc/ssh/ssh_config.d')) {
       entries.push('/etc/ssh/ssh_config.d')
     }
     readDenyEntriesMemo = entries
@@ -3556,6 +3565,7 @@ export async function wrapCommandWithSandboxLinux(
     setEnvVars,
     maskedFileBinds,
     maskedFileStoreDir,
+    degradeToDenyPaths,
     enableWeakerNestedSandbox,
     allowNestedUserNamespaces,
     allowAllUnixSockets,
@@ -3583,7 +3593,8 @@ export async function wrapCommandWithSandboxLinux(
   // Write: allowOnly pattern - undefined means no restrictions, any config means restrictions
   const hasReadRestrictions =
     (readConfig && readConfig.denyOnly.length > 0) ||
-    (maskedFileBinds !== undefined && maskedFileBinds.length > 0)
+    (maskedFileBinds !== undefined && maskedFileBinds.length > 0) ||
+    (degradeToDenyPaths !== undefined && degradeToDenyPaths.length > 0)
   const hasWriteRestrictions = writeConfig !== undefined
   const hasEnvRestrictions =
     (unsetEnvVars !== undefined && unsetEnvVars.length > 0) ||
@@ -3758,11 +3769,13 @@ export async function wrapCommandWithSandboxLinux(
         // JVMs ignore the proxy env vars above; the agent jar translates
         // them into system properties + an Authenticator at JVM start
         // (see java-proxy-agent.ts). Composed against the inherited value
-        // so a caller's own JAVA_TOOL_OPTIONS survives.
+        // so a caller's own JAVA_TOOL_OPTIONS survives: the masked one when
+        // it is masked, since this --setenv replaces the one above.
         const javaToolOptions = buildJavaToolOptions({
           agentJarPath: javaAgentJarPath,
           unsetEnvVars,
-          inherited: process.env.JAVA_TOOL_OPTIONS,
+          inherited:
+            setEnvVars?.JAVA_TOOL_OPTIONS ?? process.env.JAVA_TOOL_OPTIONS,
         })
         if (javaToolOptions !== undefined) {
           bwrapArgs.push('--setenv', 'JAVA_TOOL_OPTIONS', javaToolOptions)
@@ -3798,6 +3811,7 @@ export async function wrapCommandWithSandboxLinux(
       writeConfig,
       maskedFileBinds,
       maskedFileStoreDir,
+      degradeToDenyPaths,
       mandatoryDenySearchDepth,
       allowGitConfig,
       allowGitmodules,

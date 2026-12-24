@@ -11,6 +11,7 @@ import {
   SentinelRegistry,
   SENTINEL_PREFIX,
 } from '../../src/sandbox/credential-sentinel.js'
+import type { CredentialEnvVarConfig } from '../../src/sandbox/sandbox-config.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 import { isLinux } from '../helpers/platform.js'
 
@@ -256,6 +257,123 @@ describe('buildMaskedEnvVars', () => {
       warnSpy.mockRestore()
     })
   })
+
+  describe('decode "jwt" with extract and onExtractNoMatch', () => {
+    const seg = (o: unknown) =>
+      Buffer.from(JSON.stringify(o)).toString('base64url')
+    const JWT = `${seg({ alg: 'HS256' })}.${seg({ sub: 'me', api_key: 'k-1' })}.c2ln`
+    const build = (
+      value: string,
+      entry: Partial<Parameters<typeof buildMaskedEnvVars>[0][number]>,
+    ) => {
+      const registry = new SentinelRegistry()
+      const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const built = buildMaskedEnvVars(
+          [{ name: 'TOK', mode: 'mask', decode: 'jwt', ...entry }],
+          ['api.example.com'],
+          registry,
+          { TOK: value },
+        )
+        return { ...built, registry, warnings: warnSpy.mock.calls.length }
+      } finally {
+        warnSpy.mockRestore()
+      }
+    }
+
+    test('"deny" unsets a value that is not a JWT', () => {
+      const r = build('not-a-jwt', { onExtractNoMatch: 'deny' })
+      expect(r.degradeToUnsetNames).toEqual(['TOK'])
+      expect(r.setEnvVars).toEqual({})
+      expect(r.warnings).toBe(0)
+    })
+
+    test('"deny" unsets a JWT that holds none of maskClaims', () => {
+      const r = build(JWT, { maskClaims: ['absent'], onExtractNoMatch: 'deny' })
+      expect(r.degradeToUnsetNames).toEqual(['TOK'])
+      expect(r.registry.size).toBe(0)
+    })
+
+    test('"error" throws for a value that is not a JWT', () => {
+      expect(() => build('not-a-jwt', { onExtractNoMatch: 'error' })).toThrow(
+        /did not verify as a JWT.*onExtractNoMatch: "error"/,
+      )
+    })
+
+    test('masks the JWT that extract captures, and only it', () => {
+      const r = build(`Bearer ${JWT}; id=plain`, {
+        extract: 'Bearer ([^;]+)',
+        onExtractNoMatch: 'deny',
+      })
+      expect(r.degradeToUnsetNames).toEqual([])
+      const fake = /^Bearer (\S+); id=plain$/.exec(r.setEnvVars['TOK']!)![1]!
+      expect(fake).not.toBe(JWT)
+      expect(fake.split('.')).toHaveLength(3)
+      expect(r.registry.lookupReal(fake)).toBe(JWT)
+      expect(r.registry.size).toBe(1)
+      expect(r.warnings).toBe(0)
+    })
+
+    test('a capture that is no JWT beside one that is follows onExtractNoMatch', () => {
+      const value = `access=${JWT};refresh=opaque-secret`
+      const extract = '(?:access|refresh)=([^;]+)'
+      const warned = build(value, { extract })
+      expect(warned.setEnvVars['TOK']).not.toContain(JWT)
+      expect(warned.setEnvVars['TOK']).toEndWith(';refresh=opaque-secret')
+      expect(warned.warnings).toBe(1)
+      const denied = build(value, { extract, onExtractNoMatch: 'deny' })
+      expect(denied.setEnvVars).toEqual({})
+      expect(denied.degradeToUnsetNames).toEqual(['TOK'])
+      expect(() =>
+        build(value, { extract, onExtractNoMatch: 'error' }),
+      ).toThrow(/onExtractNoMatch: "error"/)
+    })
+
+    test('masks the claims of the JWT that extract captures', () => {
+      const r = build(`Bearer ${JWT}`, {
+        extract: 'Bearer (\\S+)',
+        maskClaims: ['api_key'],
+      })
+      const fake = r.setEnvVars['TOK']!.slice('Bearer '.length)
+      const claims = JSON.parse(
+        Buffer.from(fake.split('.')[1]!, 'base64url').toString(),
+      ) as Record<string, string>
+      expect(claims.sub).toBe('me')
+      expect(r.registry.lookupReal(claims.api_key!)).toBe('k-1')
+      expect(r.registry.lookupReal(fake)).toBe(JWT)
+    })
+
+    test('a whole value that is a JWT is masked whole, whatever extract says', () => {
+      const r = build(JWT, { extract: '(sub)', onExtractNoMatch: 'deny' })
+      expect(r.registry.lookupReal(r.setEnvVars['TOK']!)).toBe(JWT)
+    })
+
+    test('no JWT anywhere follows onExtractNoMatch', () => {
+      const extract = 'Bearer (\\S+)'
+      const warned = build('Bearer nope', { extract })
+      expect(warned.setEnvVars).toEqual({})
+      expect(warned.degradeToUnsetNames).toEqual([])
+      expect(warned.warnings).toBe(1)
+      const denied = build('Bearer nope', { extract, onExtractNoMatch: 'deny' })
+      expect(denied.degradeToUnsetNames).toEqual(['TOK'])
+    })
+  })
+})
+
+test('buildMaskedEnvVars refuses two mask entries for one variable', () => {
+  const entry = (extract: string): CredentialEnvVarConfig => ({
+    name: 'LOGIN',
+    mode: 'mask',
+    extract,
+  })
+  expect(() =>
+    buildMaskedEnvVars(
+      [entry('password=(\\w+)'), entry('token=(\\w+)')],
+      [],
+      new SentinelRegistry(),
+      { LOGIN: 'password=hunter2 token=abc123' },
+    ),
+  ).toThrow('two "mask" entries for "LOGIN"')
 })
 
 /**
