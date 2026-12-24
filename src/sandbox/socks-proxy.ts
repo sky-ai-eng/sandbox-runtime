@@ -12,6 +12,7 @@ import {
   selectParentProxyUrl,
   shouldBypassParentProxy,
 } from './parent-proxy.js'
+import { relayTunnel } from './tls-terminate-proxy.js'
 import {
   encodedCommandFromProxyUser,
   PROXY_AUTH_USER,
@@ -202,12 +203,10 @@ export function createSocksProxyServer(
 
     // Track client liveness so we can abort the upstream dial if they bail.
     let clientGone = false
-    let upstreamRef: Socket | undefined
     conn.socket.once('close', () => {
       clientGone = true
-      upstreamRef?.destroy()
     })
-    conn.socket.on('error', () => upstreamRef?.destroy())
+    conn.socket.on('error', () => conn.socket.destroy())
 
     // A host with a MITM socket must never reach the network any other way:
     // if that tunnel fails the client gets a failure reply, not the next route.
@@ -245,16 +244,13 @@ export function createSocksProxyServer(
 
     open
       .then(upstream => {
-        upstreamRef = upstream
-        upstream.on('error', () => conn.socket.destroy())
         if (clientGone) {
+          upstream.on('error', () => {})
           upstream.destroy()
           return
         }
         sendStatus('REQUEST_GRANTED')
-        upstream.pipe(conn.socket)
-        conn.socket.pipe(upstream)
-        upstream.on('close', () => conn.socket.destroy())
+        relayTunnel(conn.socket, upstream)
       })
       .catch(err => {
         logForDebugging(

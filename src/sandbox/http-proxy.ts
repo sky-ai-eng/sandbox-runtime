@@ -42,6 +42,7 @@ const ALLOWLIST_DENY = [
 ] as const
 import {
   peekForClientHello,
+  relayTunnel,
   terminateAndForward,
   type TunnelTimeouts,
 } from './tls-terminate-proxy.js'
@@ -985,17 +986,12 @@ export function createHttpProxyServer(options: HttpProxyServerOptions): Server {
       // (Node delivers these as the `head` buffer, not via the socket stream),
       // plus anything the ClientHello sniff consumed when mitmCA is on.
       if (head.length) upstream.write(head)
-      upstream.pipe(socket)
-      socket.pipe(upstream)
-
+      relayTunnel(socket, upstream)
       upstream.on('error', err => {
         logForDebugging(`CONNECT tunnel failed: ${describeError(err)}`, {
           level: 'error',
         })
-        socket.destroy()
       })
-      socket.on('close', () => upstream.destroy())
-      upstream.on('close', () => socket.destroy())
     } catch (err) {
       logForDebugging(`Error handling CONNECT: ${err}`, { level: 'error' })
       // Same rule as the 502 path: once the MITM sniff's 200 is out, a

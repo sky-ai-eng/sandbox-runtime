@@ -7,7 +7,7 @@ import { unlink } from 'node:fs/promises'
 import { logForDebugging } from '../utils/debug.js'
 import { getPlatform } from '../utils/platform.js'
 import { listenInRange } from './listen-in-range.js'
-import { closeAfterFlush } from './tls-terminate-proxy.js'
+import { relayTunnel } from './tls-terminate-proxy.js'
 
 /**
  * First-byte values that select the SOCKS handler. SOCKS5's greeting is
@@ -148,12 +148,7 @@ export function createMuxProxyServer(opts: MuxProxyOptions): MuxProxyServer {
         )
       }
     })
-    client.on('error', () => upstream.destroy())
-    client.once('close', () => upstream.destroy())
-    // What is still queued for the client then is the end of an answer.
-    upstream.once('close', () => closeAfterFlush(client, () => {}))
-    client.pipe(upstream)
-    upstream.pipe(client)
+    relayTunnel(client, upstream)
   }
 
   const server = createServer(client => {

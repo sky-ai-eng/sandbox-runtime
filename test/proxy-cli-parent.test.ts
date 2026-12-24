@@ -115,6 +115,9 @@ async function setup({
   const connects: string[] = []
   const tunnels = new Set<Socket>()
   const accept = (client: Socket): void => {
+    // The kernel may hold back a short answer until the last is acknowledged,
+    // and closing the socket with an upload unread would then discard it.
+    client.setNoDelay()
     tunnels.add(client)
     client.on('error', () => {}).once('close', () => tunnels.delete(client))
     client.once('data', async (request: Buffer) => {

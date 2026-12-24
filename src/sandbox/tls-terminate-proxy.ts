@@ -69,6 +69,7 @@ import {
 } from './parent-proxy.js'
 import {
   asParentTunnelError,
+  holdErrorsUntilRead,
   type ParentTunnel,
   ParentTunnelAgent,
 } from './parent-tunnel.js'
@@ -881,6 +882,28 @@ export function closeAfterFlush(
   if (finished) onFinish()
   else socket.once('finish', onFinish)
   socket.end()
+}
+
+/**
+ * Carry an opaque tunnel until one side closes, and then close the other.
+ * What was read from an upstream that has closed, or failed, still goes out to
+ * the client, and what was read from a client that has ended still goes out to
+ * the upstream. A client that fails takes the upstream with it.
+ */
+export function relayTunnel(client: Duplex, upstream: Socket): void {
+  holdErrorsUntilRead(upstream)
+  upstream.pipe(client, { end: false })
+  // Later, so that an error held until now comes first and can be answered.
+  upstream.once('end', () => setImmediate(() => client.end()))
+  client.pipe(upstream)
+  upstream.on('error', () => upstream.destroy())
+  // After the pipes: closing, they pause what closeAfterFlush reads on.
+  upstream.once('close', () => closeAfterFlush(client, () => {}))
+  client.once('close', () => {
+    if (client.readableEnded && upstream.writableLength > 0)
+      closeAfterFlush(upstream, () => {})
+    else upstream.destroy()
+  })
 }
 
 /**

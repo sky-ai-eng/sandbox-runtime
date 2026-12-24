@@ -7,7 +7,7 @@
  * told why it refused.
  */
 
-import { constants } from 'node:fs'
+import { constants, readSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { Agent, type AgentOptions, type RequestOptions } from 'node:https'
 import { connect, isIP, type Socket } from 'node:net'
@@ -113,7 +113,7 @@ export class ParentTunnelAgent extends Agent {
       for (const settled of ['secureConnect', 'close'])
         socket.once(settled, () => clearTimeout(overdue))
       tunnel.setKeepAlive(true, 1000)
-      holdWriteErrorUntilRead(tunnel)
+      holdErrorsUntilRead(tunnel)
       tunnel.on('data', (chunk: Buffer) => {
         if (!carrier.push(chunk)) tunnel.pause()
       })
@@ -160,16 +160,54 @@ function holdWritesUntilDrained(socket: Duplex, carrier: Duplex): void {
 }
 
 /**
- * A failed write closes a socket with its input unread. That would lose the
- * answer of an upstream that refuses an upload and hangs up.
+ * An error closes a socket with its input unread. That would lose the end of
+ * an answer that is read slowly, and the answer of an upstream that refuses
+ * an upload and hangs up.
  */
-function holdWriteErrorUntilRead(tunnel: Socket): void {
+export function holdErrorsUntilRead(tunnel: Socket): void {
   const write = tunnel._write.bind(tunnel)
+  const destroy = tunnel.destroy.bind(tunnel)
+  let failedWrite: Error | undefined
+  // Batched writes would go around _write.
+  tunnel._writev = undefined
   tunnel._write = (chunk, encoding, done) =>
     write(chunk, encoding, err => {
-      if (!err || !tunnel.readable) done(err)
-      else tunnel.prependOnceListener('end', () => done(err))
+      if (!err || !tunnel.readable) return done(err)
+      failedWrite = err
+      if (runsOnBun()) readWhatHasArrived(tunnel)
+      tunnel.prependOnceListener('end', () => done(err))
     })
+  tunnel.destroy = err => {
+    // There is no 'end' to wait for once a stream has failed.
+    if (!err || !tunnel.readable || tunnel.errored) return destroy(err)
+    // Bun destroys the socket too when a write fails. There may be more to read.
+    if (err === failedWrite) return tunnel
+    if (tunnel.readableLength === 0) return destroy(err)
+    tunnel.prependOnceListener('end', () => destroy(err))
+    tunnel.push(null)
+    return tunnel
+  }
+}
+
+/**
+ * When the rest of a write that was taken in part fails, Bun closes the
+ * descriptor as soon as the callback returns, with an answer the kernel has
+ * received still in it.
+ */
+function readWhatHasArrived(tunnel: Socket): void {
+  const { fd } = (tunnel as { _handle?: { fd?: number } })._handle ?? {}
+  // What a TLS socket has received is not yet in the clear.
+  if (tunnel instanceof tls.TLSSocket || fd === undefined || fd < 0) return
+  try {
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(64 << 10)
+      const size = readSync(fd, chunk)
+      if (size === 0) return
+      tunnel.push(chunk.subarray(0, size))
+    }
+  } catch {
+    // Nothing more has arrived, or the connection was reset.
+  }
 }
 
 /** Network failures, as opposed to those of TLS, which a VPN wouldn't fix. */
