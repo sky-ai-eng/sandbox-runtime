@@ -2,11 +2,15 @@ import { afterAll, beforeAll, describe, test, expect } from 'bun:test'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import {
+  closeSync,
+  constants,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -50,6 +54,18 @@ function runCli(
     stdout: result.stdout,
     stderr: result.stderr,
     status: result.status,
+  }
+}
+
+/** Open a FIFO for writing once a process has it open for reading. */
+async function openForReader(fifo: string): Promise<number> {
+  for (;;) {
+    try {
+      return openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENXIO') throw err
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
   }
 }
 
@@ -117,6 +133,14 @@ describe('CLI', () => {
       expect(result.stdout).toBe('')
       expect(result.status).toBe(0)
     })
+
+    test('refuses arguments after the command string, and names them', () => {
+      const extra = ['stray', '--settings', '/nonexistent']
+      const result = runCli(['-c', 'echo should-not-run', ...extra])
+      expect(result.stderr).toContain('stray --settings /nonexistent')
+      expect(result.stdout).toBe('')
+      expect(result.status).toBe(1)
+    })
   })
 
   describe('default mode (positional arguments)', () => {
@@ -172,6 +196,35 @@ describe('CLI', () => {
         const result = runCli(['--debug', ...separator, 'echo', '--debug'])
         expect(result.stdout).toBe('--debug\n')
         expect(result.stderr).toContain('[SandboxDebug]')
+      }
+    })
+
+    test('warns when an option that chooses the rules goes to the command', () => {
+      for (const [args, named] of [
+        [['--settings', 'x'], '--settings'],
+        [['a', '--settings=x'], '--settings'],
+        [['--control-fd=3', '--settings=x'], '--settings and --control-fd'],
+      ] as const) {
+        const result = runCli(['echo', ...args])
+        expect(result.stdout).toBe(`${args.join(' ')}\n`)
+        expect(result.stderr).toContain(`Warning: ${named} went to the command`)
+        expect(result.stderr.trim().split('\n')).toHaveLength(1)
+        expect(result.status).toBe(0)
+      }
+    })
+
+    test("does not warn when a -- says the option is the command's", () => {
+      for (const args of [
+        ['--', 'echo', '--settings', 'x'],
+        ['echo', '--', '--settings', 'x'],
+      ]) {
+        // Node, because Bun removes a -- that is the script's first argument.
+        const result = spawnSync('node', [join('dist', 'cli.js'), ...args], {
+          encoding: 'utf-8',
+          env: { ...process.env, HOME: '/tmp/cli-test-nonexistent' },
+        })
+        expect(result.stdout).toContain('--settings x')
+        expect(result.stderr).toBe('')
       }
     })
 
@@ -294,6 +347,38 @@ describe('CLI', () => {
         expect(await exited).toEqual([0, null])
         expect(lines).toBe(LINES)
       }, 20_000)
+
+      // Whatever else writes to the caller's pipe would lose output too. The
+      // settings are a FIFO, so srt waits in the middle of its start until
+      // the test writes them.
+      test.if(isLinux)(
+        `leaves the caller's stdout blocking while it starts (${runtime})`,
+        async () => {
+          const settings = join(dir, `settings-${runtime}.fifo`)
+          expect(spawnSync('mkfifo', [settings]).status).toBe(0)
+          const child = spawn(
+            runtime,
+            [
+              join(process.cwd(), 'dist', 'cli.js'),
+              '-s',
+              settings,
+              '-c',
+              'true',
+            ],
+            { stdio: ['ignore', 'pipe', 'ignore'] },
+          )
+          const exited = once(child, 'exit')
+          const writer = await openForReader(settings)
+          const fdinfo = readFileSync(`/proc/${child.pid}/fdinfo/1`, 'utf-8')
+          writeSync(writer, readFileSync(join(dir, 'settings.json')))
+          closeSync(writer)
+
+          const flags = parseInt(/^flags:\s*(\d+)/m.exec(fdinfo)![1]!, 8)
+          expect(flags & constants.O_NONBLOCK).toBe(0)
+          expect(await exited).toEqual([0, null])
+        },
+        20_000,
+      )
     }
   })
 
@@ -327,6 +412,13 @@ describe('CLI', () => {
       expect(result.stderr).toContain('does not exist')
       expect(result.stderr).toContain('--settings asked for')
       expect(result.stdout).not.toContain('should-not-run')
+    })
+
+    test('refuses to run when --settings is given an empty path', () => {
+      const result = runCli(['--settings', '', 'echo', 'should-not-run'])
+      expect(result.stderr).toContain('--settings was given an empty path')
+      expect(result.stdout).toBe('')
+      expect(result.status).toBe(1)
     })
 
     test('refuses to run when an explicit --settings file fails validation', () => {

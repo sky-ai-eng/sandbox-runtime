@@ -35,7 +35,7 @@ strace -f -e trace=network srt <your-command> 2>&1 | grep EPERM
 Run Jest with `--no-watchman`:
 
 ```bash
-srt "jest --no-watchman"
+srt jest --no-watchman
 ```
 
 Watchman accesses files outside the sandbox boundaries, which will trigger permission errors. Disabling it allows Jest to run with the built-in file watcher instead.

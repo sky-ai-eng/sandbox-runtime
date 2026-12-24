@@ -11,9 +11,12 @@ srt --debug curl https://example.com
 
 # With a settings file other than ~/.srt-settings.json
 srt --settings /path/to/srt-settings.json npm install
+
+# A command line for a shell to read, given as one string
+srt -c 'npm ci && npm test'
 ```
 
-`srt`'s own options go before the command. Everything from the command's name on is passed to the command, so `srt git --version` prints git's version.
+`srt`'s own options go before the command. Everything from the command's name on is passed to the command, so `srt git --version` prints git's version. `srt` warns when that includes `--settings` or `--control-fd`, because the command then runs without them. Put `--` before a command that has such an option of its own.
 
 ## Exit status
 
