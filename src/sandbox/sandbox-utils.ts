@@ -3,7 +3,7 @@ import * as path from 'path'
 import * as fs from 'fs'
 import { getPlatform } from '../utils/platform.js'
 import { logForDebugging } from '../utils/debug.js'
-import { realPathOf } from '../utils/real-path.js'
+import { realPathOf, wayTo } from '../utils/real-path.js'
 import { trimTrailingSeparators } from '../utils/trailing-separators.js'
 import {
   denyGlobRegex,
@@ -24,8 +24,19 @@ export const DANGEROUS_FILES = [
   '.gitmodules',
   '.bashrc',
   '.bash_profile',
+  '.bash_login',
+  '.bash_logout',
+  '.zshenv',
   '.zshrc',
   '.zprofile',
+  '.zlogin',
+  '.zlogout',
+  // zsh runs the compiled copy of a file in its place, unless it is older.
+  '.zshenv.zwc',
+  '.zshrc.zwc',
+  '.zprofile.zwc',
+  '.zlogin.zwc',
+  '.zlogout.zwc',
   '.profile',
   '.ripgreprc',
   '.mcp.json',
@@ -37,6 +48,58 @@ export const DANGEROUS_FILES = [
  */
 export function getDangerousFiles(allowGitmodules = false): string[] {
   return DANGEROUS_FILES.filter(f => !(allowGitmodules && f === '.gitmodules'))
+}
+
+/**
+ * What a write deny on the single file `file` names, whether or not it is
+ * there: `file` as spelled, which keeps a link on the way to it in place on
+ * macOS, where that name is, and the file it leads to. Nothing if it is a
+ * directory, below which everything would be denied, or a device or a pipe,
+ * which has no content to keep. POSIX only.
+ */
+export function fileDenyPaths(file: string): string[] {
+  try {
+    const stat = fs.statSync(file)
+    // A socket is the mount point of a command still running: the file is
+    // absent, and denied like any other that is.
+    if (!stat.isFile() && !stat.isSocket()) return []
+  } catch {
+    // Absent, or not to be looked at.
+  }
+  return [
+    ...new Set([file, nameLocation(file, whereItLeads), whereItLeads(file)]),
+  ]
+}
+
+/**
+ * Where `p` leads: every link on the way resolved, and the names that are not
+ * there yet put where they would be made. A path that cannot be followed is
+ * given back as written.
+ */
+function whereItLeads(p: string): string {
+  try {
+    return realPathOf(p)
+  } catch {
+    // Not all of it is there, or can be looked at.
+  }
+  try {
+    const { real, rest } = wayTo(path.resolve(p))
+    return path.resolve(realPathOf(real || '/'), ...rest)
+  } catch {
+    return p
+  }
+}
+
+/**
+ * The write denies for the config file that `RIPGREP_CONFIG_PATH` has ripgrep
+ * read.
+ *
+ * THREAT: it can name a program for ripgrep to run (`--pre`), so a command
+ * that writes it has one run at the user's next `rg`, outside the sandbox.
+ */
+export function ripgrepConfigDenyPaths(): string[] {
+  const file = process.env.RIPGREP_CONFIG_PATH
+  return file ? fileDenyPaths(path.resolve(file)) : []
 }
 
 /**
@@ -145,13 +208,16 @@ function unlistedStandIn(unlisted: string): string | undefined {
  * repository would be passed over. So an entry with no type is asked for
  * one, at the cost of a call; a link is `other`, since none is followed.
  */
-function kindOf(entry: fs.Dirent, dir: string): 'file' | 'directory' | 'other' {
+function kindOf(
+  entry: fs.Dirent,
+  dir: string,
+): 'file' | 'directory' | 'socket' | 'other' {
   if (entry.isDirectory()) return 'directory'
   if (entry.isFile()) return 'file'
+  if (entry.isSocket()) return 'socket'
   if (
     entry.isSymbolicLink() ||
     entry.isFIFO() ||
-    entry.isSocket() ||
     entry.isCharacterDevice() ||
     entry.isBlockDevice()
   ) {
@@ -159,6 +225,7 @@ function kindOf(entry: fs.Dirent, dir: string): 'file' | 'directory' | 'other' {
   }
   try {
     const stat = fs.lstatSync(path.join(dir, entry.name))
+    if (stat.isSocket()) return 'socket'
     return stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'other'
   } catch {
     return 'other'
@@ -184,7 +251,8 @@ function canEnter(dir: string): boolean {
  * hold slashes, and its own submodules are in its `modules` in turn
  * (`modules/a/modules/b`). A directory there is taken for a repository when
  * it holds a file named `config`. Links are not followed, as the scan follows
- * none.
+ * none, but for one on the way to `<gitDir>/modules` itself. What is found is
+ * spelled from `modulesDir`, which a caller gives as where that leads.
  *
  * THREAT: what a sandboxed command left there decides what the next wrap
  * finds. A repository is known by its config because that is the one file in
@@ -199,11 +267,11 @@ export function submoduleRepositories(
   budget: { directories: number } = {
     directories: SUBMODULE_WALK_MAX_DIRECTORIES,
   },
+  modulesDir = path.join(gitDir, 'modules'),
 ): {
   repositories: string[]
   unreadable: string[]
 } {
-  const modulesDir = path.join(gitDir, 'modules')
   const whole = { repositories: [], unreadable: [modulesDir] }
   const repositories: string[] = []
   const unreadable: string[] = []
@@ -286,6 +354,11 @@ export interface MandatoryDenyScanOptions {
   allowGitConfig?: boolean
   allowGitmodules?: boolean
   allowIdeDirectories?: boolean
+  /**
+   * Where the `modules` of a git directory is, for a caller that needs what
+   * is found there without a link on the way.
+   */
+  modulesOf?: (gitDir: string) => string
 }
 
 /**
@@ -297,6 +370,7 @@ function mandatoryDenyScanner({
   allowGitConfig = false,
   allowGitmodules = false,
   allowIdeDirectories = false,
+  modulesOf,
 }: MandatoryDenyScanOptions): {
   visit(dir: string, entries: fs.Dirent[] | unknown, next: string[]): void
   finish(complete: boolean, submodules?: boolean): MandatoryDenyScan
@@ -377,7 +451,13 @@ function mandatoryDenyScanner({
         const name = normalizeCaseForComparison(entry.name)
         const kind = kindOf(entry, dir)
         // A link is not followed, and one at a protected name is not found.
-        if (kind === 'file' && files.has(name)) {
+        // THREAT: a socket at one, a directory's name too, is the mount point
+        // of a command running in `dir`. Removing it ends that command's deny.
+        if (
+          (kind === 'file' && files.has(name)) ||
+          (kind === 'socket' &&
+            (files.has(name) || directories.some(d => d.join('/') === name)))
+        ) {
           found.push({ holder: dir, name: entry.name })
         }
         if (kind !== 'directory') continue
@@ -419,6 +499,7 @@ function mandatoryDenyScanner({
         const { repositories, unreadable } = submoduleRepositories(
           gitDir,
           budget,
+          modulesOf?.(gitDir),
         )
         for (const dir of unreadable) unlisted.push(dir)
         for (const repository of repositories) {

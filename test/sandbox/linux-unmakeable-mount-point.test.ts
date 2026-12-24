@@ -184,8 +184,9 @@ describe.if(isLinux)('A placeholder where no mount point can be made', () => {
         )
         // The parent is pinned either way, beneath the allow bind.
         expect(mountsOf(command).indexOf(`--ro-bind ${DIR} ${DIR}`)).toBe(1)
-        // And the question is asked without a trace.
-        expect(fs.readdirSync(DIR)).toEqual([])
+        // And the question is asked without a trace: what is there is the
+        // mount point.
+        expect(fs.readdirSync(DIR)).toEqual(planned ? ['policy.json'] : [])
       },
     )
 
@@ -686,7 +687,7 @@ describe.if(isLinux)('A placeholder where no mount point can be made', () => {
         )
 
         expect(result.stdout).toBe('BOOTED\n')
-        expect(fs.readFileSync(denied, 'utf8')).toBe('')
+        expect(fs.lstatSync(denied).size).toBe(0)
         expect(fs.existsSync(join(DIR, 'new'))).toBe(true)
       },
     )

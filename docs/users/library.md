@@ -74,7 +74,7 @@ On macOS the store leaves out a few denials that ordinary programs cause many ti
 
 ## The ask callback
 
-The second argument to `SandboxManager.initialize` is an optional `SandboxAskCallback`. It is asked about a destination that `network.deniedDomains`, `network.allowedDomains`, and a [per-command allow list](#per-command-network-allow-lists) did not decide. It is never asked under `network.strictAllowlist`, and without a callback such a destination is denied. The callback resolves to one of:
+The second argument to `SandboxManager.initialize` is an optional `SandboxAskCallback`. It is asked about a destination that `network.deniedDomains`, `network.allowedDomains`, and a [per-command allow list](#per-command-network-allow-lists) did not decide. It is never asked under `network.strictAllowlist`, and without a callback such a destination is denied. `host` is the host that is dialed, in its one canonical form: `127.0.0.1` for a request to `127.1`, and `example.com` for `EXAMPLE.com.`. The callback resolves to one of:
 
 - `true`: allow the connection. Only `true` allows.
 - `false`: deny it, with the reason `user denied`.

@@ -7,7 +7,8 @@ import { randomBytes } from 'node:crypto'
 import * as fs from 'fs'
 import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { endianness, tmpdir } from 'node:os'
+import { createServer } from 'node:net'
+import { endianness, homedir, tmpdir } from 'node:os'
 import path, { join } from 'node:path'
 import { buildJavaToolOptions } from './java-proxy-agent.js'
 import { readNamesOf, writeNamesOf } from './path-entries.js'
@@ -24,6 +25,8 @@ import {
   isStrictlyUnder,
   properAncestors,
   nameLocation,
+  pathSpellings,
+  ripgrepConfigDenyPaths,
   getDangerousDirectories,
   workingDirectory,
   scanMandatoryDenyPaths,
@@ -77,6 +80,12 @@ export interface LinuxSandboxParams {
    * sandbox cannot write the bind sources even if allowWrite covers it.
    */
   maskedFileStoreDir?: string
+  /**
+   * Paths denied because no mask can stand in for them. Applied when there
+   * is no `readConfig` (`filesystem.disabled`), as the masks are; a
+   * `readConfig` lists them itself.
+   */
+  degradeToDenyPaths?: readonly string[]
   enableWeakerNestedSandbox?: boolean
   /** Lets the command undo the write denies: see {@link NESTED_USERNS_ENV}. */
   allowNestedUserNamespaces?: boolean
@@ -433,10 +442,10 @@ function dotGitKindAt(dotGitPath: string): DotGitKind {
 }
 
 /**
- * The part of the mandatory deny set that follows from the cwd alone: the
- * dangerous files and directories resolved against it, plus `.git/hooks` and
- * (unless the caller allows git config) `.git/config`, or a `.git` that is a
- * file.
+ * The part of the mandatory deny set that follows from the cwd and the
+ * environment alone: the dangerous files and directories resolved against the
+ * cwd, plus `.git/hooks` and (unless the caller allows git config)
+ * `.git/config`, or a `.git` that is a file, and ripgrep's config file.
  * {@link linuxGetMandatoryDenyPaths} adds what its scan finds below the cwd
  * on top of these. Split out so a consumer that must not scan — the
  * violation monitor, which needs the same denies to judge a write bwrap
@@ -448,7 +457,6 @@ export function linuxGetCwdMandatoryDenyPaths(
   allowIdeDirectories = false,
 ): string[] {
   const cwd = process.cwd()
-  // Note: Settings files are added at the callsite in sandbox-manager.ts
   const denyPaths = [
     // Dangerous files in CWD
     ...getDangerousFiles(allowGitmodules).map(f => path.resolve(cwd, f)),
@@ -456,6 +464,7 @@ export function linuxGetCwdMandatoryDenyPaths(
     ...getDangerousDirectories(allowIdeDirectories).map(d =>
       path.resolve(cwd, d),
     ),
+    ...ripgrepConfigDenyPaths(),
   ]
 
   // Only the cwd's own: a .git file below it is git's to rewrite and remove
@@ -539,6 +548,106 @@ async function linuxGetMandatoryDenyPaths(
 // file on the host as a mount point. These persist after bwrap exits and must
 // be cleaned up explicitly.
 const bwrapMountPoints: Set<string> = new Set()
+
+// Those of them that are sockets made here (see makeSocketMountPoints), each
+// with a descriptor of its socket. One socket serves a whole directory.
+const socketMountPoints = new Map<string, number>()
+
+// Those descriptors. They stay open until the clean-up, because an inode
+// number is given to another file as soon as nothing holds its own.
+const heldSockets: number[] = []
+
+/** Whether the file `fd` was opened on is what is at `p`. */
+function isAt(fd: number, p: string): boolean {
+  const { dev, ino } = fs.fstatSync(fd)
+  const there = fs.lstatSync(p, { throwIfNoEntry: false })
+  return there?.ino === ino && there.dev === dev
+}
+
+/**
+ * Whether the socket made here is still what is at `mountPoint`. Another
+ * program's may be there by now.
+ */
+function isOurSocket(mountPoint: string): boolean {
+  const fd = socketMountPoints.get(mountPoint)
+  return fd !== undefined && isAt(fd, mountPoint)
+}
+
+/**
+ * Make the mount point of each placeholder in `dests` a socket.
+ *
+ * bubblewrap makes an empty regular file, and listing a directory shows what
+ * the mount point is, not the device mounted on it. So git took each one for
+ * an untracked file, and `git add -A` failed on the device it found there. It
+ * passes over a socket, and still refuses to check a file out over one.
+ *
+ * Best effort: where no socket can be made, bubblewrap makes its file.
+ */
+function makeSocketMountPoints(
+  dests: readonly string[],
+  bwrap: string | null,
+): void {
+  const cwd = workingDirectory()
+  // A program outside the sandbox that reads its settings at one of these
+  // paths fails on a socket where it reads nothing from an empty file. Such
+  // files are in the home directory, git's own config among them.
+  if (
+    cwd === undefined ||
+    pathSpellings(homedir()).some(home => isAtOrUnder(home, cwd))
+  ) {
+    return
+  }
+  // git lists nothing in a .git.
+  const listed = dests.filter(
+    dest => isAtOrUnder(dest, cwd) && !dest.split('/').includes('.git'),
+  )
+  if (listed.length === 0 || !bwrapMountsOnSockets(bwrap)) return
+
+  for (const dir of new Set(listed.map(dest => path.dirname(dest)))) {
+    let fd: number | undefined
+    const server = createServer()
+    // What fails is seen by the link below, before any event.
+    server.on('error', () => {})
+    try {
+      // Through the descriptor: a socket's address has room for 107 bytes.
+      fd = fs.openSync(dir, O_PATH | fs.constants.O_DIRECTORY)
+      const parent = `/proc/self/fd/${fd}`
+      // On a Windows drive the files are made already (makeableMountPoint).
+      if (fs.statfsSync(parent).type === V9FS_MAGIC) continue
+      const bound = `${parent}/.srt-${randomBytes(8).toString('hex')}`
+      // Bound when this returns. `exclusive`, or a cluster worker would have
+      // its primary bind the path, where the descriptor is another one.
+      server.listen({ path: bound, exclusive: true })
+      const socket = fs.openSync(bound, O_PATH | fs.constants.O_NOFOLLOW)
+      heldSockets.push(socket)
+      // THREAT: a command still running in this directory could put a symlink
+      // in place of the bound name, before this or before a link below is
+      // made, and the mount would land where it leads.
+      if (!fs.fstatSync(socket).isSocket()) throw new Error('it was replaced')
+      for (const dest of listed) {
+        if (path.dirname(dest) !== dir) continue
+        const entry = `${parent}/${path.basename(dest)}`
+        try {
+          fs.linkSync(bound, entry)
+        } catch (err) {
+          // Something is there by now, which bubblewrap mounts on.
+          if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue
+          throw err
+        }
+        if (isAt(socket, entry)) socketMountPoints.set(dest, socket)
+        else fs.unlinkSync(entry)
+      }
+    } catch (err) {
+      logForDebugging(
+        `[Sandbox Linux] No socket as a mount point in ${dir}, so git lists the placeholders there: ${err}`,
+      )
+    } finally {
+      // Removes the bound name. The links to it stay.
+      server.close()
+      if (fd !== undefined) fs.closeSync(fd)
+    }
+  }
+}
 
 // The source of the empty-directory mount points: at most one at a time, made
 // on first use, reused while a sandbox is running, and removed with the mount
@@ -1060,7 +1169,7 @@ export function cleanupBwrapMountPoints(opts?: { force?: boolean }): void {
       // Only remove if it's still the empty file/directory bwrap created.
       // If something else has written real content, leave it alone.
       const stat = fs.statSync(mountPoint)
-      if (stat.isFile() && stat.size === 0) {
+      if ((stat.isFile() && stat.size === 0) || isOurSocket(mountPoint)) {
         fs.unlinkSync(mountPoint)
         logForDebugging(
           `[Sandbox Linux] Cleaned up bwrap mount point (file): ${mountPoint}`,
@@ -1081,6 +1190,8 @@ export function cleanupBwrapMountPoints(opts?: { force?: boolean }): void {
     }
   }
   bwrapMountPoints.clear()
+  socketMountPoints.clear()
+  for (const fd of heldSockets.splice(0)) fs.closeSync(fd)
   if (emptyMountSourceDir !== undefined) {
     try {
       // rmdirSync, not a recursive remove: it neither follows a symlink nor
@@ -1234,8 +1345,9 @@ export const OLDEST_FULLY_SUPPORTED_BWRAP_VERSION = '0.5.0'
 // answered for another binary. A probe that got no answer is kept too, as
 // null: it can block for the whole timeout, and callers ask several times
 // during one start-up.
-// INVARIANT: the version decides a warning and nothing else. No mount plan may
-// rest on it: one slow start would then decide for the life of the process.
+// INVARIANT: the version decides a warning, and what kind of file a mount point
+// is (see makeSocketMountPoints), never what is mounted: one slow start decides
+// for the life of the process.
 const bwrapVersions = new Map<string, string | null>()
 
 /** The version `bwrap --version` reports, or null when it could not be asked. */
@@ -1271,6 +1383,15 @@ function compareVersions(a: string, b: string): number {
     if (difference !== 0) return difference
   }
   return 0
+}
+
+/** Whether bubblewrap takes a socket as a file bind's mount point. */
+function bwrapMountsOnSockets(bwrap: string | null): boolean {
+  const version = bwrap === null ? null : probeBwrapVersion(bwrap)
+  return (
+    version !== null &&
+    compareVersions(version, OLDEST_FULLY_SUPPORTED_BWRAP_VERSION) >= 0
+  )
 }
 
 /**
@@ -1973,13 +2094,20 @@ async function generateFilesystemArgs(
   writeConfig: FsWriteRestrictionConfig | undefined,
   maskedFileBinds: Array<{ realPath: string; fakePath: string }> | undefined,
   maskedFileStoreDir: string | undefined,
+  degradeToDenyPaths: readonly string[] = [],
   mandatoryDenySearchDepth: number = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   allowGitConfig = false,
   allowGitmodules = false,
   allowIdeDirectories = false,
   abortSignal?: AbortSignal,
-): Promise<{ args: string[]; mandatoryDenyArgs: number }> {
+): Promise<{
+  args: string[]
+  mandatoryDenyArgs: number
+  /** Absent paths /dev/null is mounted at, on a file made for it. */
+  filePlaceholders: string[]
+}> {
   const args: string[] = []
+  const filePlaceholders: string[] = []
   const startedIn = workingDirectory()
   // fs already imported
 
@@ -2018,6 +2146,8 @@ async function generateFilesystemArgs(
   // Planned like the others, so that their ancestors are pinned and counted
   // alike, and left out at emission.
   const unmakeableDenyDests = new Set<string>()
+  // Placeholder dests that get a file as their mount point.
+  const absentFileDests = new Set<string>()
   // The shared empty directory this call's placeholders bind from, resolved at
   // most once per wrap: resolving again mid-wrap (the cached path having been
   // tampered with in between) would leave the binds already emitted pointing
@@ -2126,7 +2256,9 @@ async function generateFilesystemArgs(
     ))
   // The denyOnly entries that are credential denies, as they are spelled
   // there, and what may be an exception to a read deny of either kind.
-  const credentialDenies = new Set(readConfig?.credentialDenyOnly)
+  const credentialDenies = new Set(
+    readConfig ? readConfig.credentialDenyOnly : degradeToDenyPaths,
+  )
   const readExceptionsTo = (isCredential: boolean): string[] =>
     isCredential ? ownReadAllowPaths() : readAllowPaths()
   // What the read section mounts for one denyRead entry: a tmpfs (directory)
@@ -2220,9 +2352,9 @@ async function generateFilesystemArgs(
   let readDenyEntriesMemo: string[] | undefined
   const readDenyEntries = (): string[] => {
     if (readDenyEntriesMemo !== undefined) return readDenyEntriesMemo
-    if (!readConfig) return []
     const entries: string[] = []
-    for (const p of readConfig.denyOnly || []) {
+    const denied = readConfig ? readConfig.denyOnly : degradeToDenyPaths
+    for (const p of denied || []) {
       if (normalizePathForSandbox(p, { literal: true }) !== '/') {
         entries.push(p)
         continue
@@ -2249,7 +2381,7 @@ async function generateFilesystemArgs(
         if (isCredential) credentialDenies.add('/' + child)
       }
     }
-    if (fs.existsSync('/etc/ssh/ssh_config.d')) {
+    if (readConfig && fs.existsSync('/etc/ssh/ssh_config.d')) {
       entries.push('/etc/ssh/ssh_config.d')
     }
     readDenyEntriesMemo = entries
@@ -2781,6 +2913,7 @@ async function generateFilesystemArgs(
         // like a mount point may be the caller's own, or that of another
         // process's sandbox still running, whose deny goes with it.
         bwrapMountPoints.add(dest)
+        if (kind === MountPointKind.File) absentFileDests.add(dest)
         registerExitCleanupHandler()
       }
       return { dest, kind }
@@ -2931,7 +3064,13 @@ async function generateFilesystemArgs(
             )
           }
         }
-        denyWriteArgs.push('--ro-bind', normalizedPath, normalizedPath)
+        denyWriteArgs.push(
+          '--ro-bind',
+          // Our own mount point stands for a path that is absent, and may be
+          // gone by the time bubblewrap would bind it.
+          isOurSocket(normalizedPath) ? '/dev/null' : normalizedPath,
+          normalizedPath,
+        )
         denyWriteRawDests.set(normalizedPath, rawPath)
       } else {
         logForDebugging(
@@ -3281,6 +3420,7 @@ async function generateFilesystemArgs(
       continue
     }
     args.push(denyWriteArgs[i]!, denyWriteArgs[i + 1]!, dest)
+    if (absentFileDests.has(dest)) filePlaceholders.push(dest)
     if (i >= mandatoryDenyArgsStart) mandatoryDenyArgs += 3
     emittedDenyWriteDests.push(dest)
     // The tmpfs / mask re-application passes below ask "does this bind sit
@@ -3358,7 +3498,7 @@ async function generateFilesystemArgs(
     args.push('--ro-bind', emptySource, emptySource)
   }
 
-  return { args, mandatoryDenyArgs }
+  return { args, mandatoryDenyArgs, filePlaceholders }
 }
 
 /**
@@ -3425,6 +3565,7 @@ export async function wrapCommandWithSandboxLinux(
     setEnvVars,
     maskedFileBinds,
     maskedFileStoreDir,
+    degradeToDenyPaths,
     enableWeakerNestedSandbox,
     allowNestedUserNamespaces,
     allowAllUnixSockets,
@@ -3452,7 +3593,8 @@ export async function wrapCommandWithSandboxLinux(
   // Write: allowOnly pattern - undefined means no restrictions, any config means restrictions
   const hasReadRestrictions =
     (readConfig && readConfig.denyOnly.length > 0) ||
-    (maskedFileBinds !== undefined && maskedFileBinds.length > 0)
+    (maskedFileBinds !== undefined && maskedFileBinds.length > 0) ||
+    (degradeToDenyPaths !== undefined && degradeToDenyPaths.length > 0)
   const hasWriteRestrictions = writeConfig !== undefined
   const hasEnvRestrictions =
     (unsetEnvVars !== undefined && unsetEnvVars.length > 0) ||
@@ -3627,11 +3769,13 @@ export async function wrapCommandWithSandboxLinux(
         // JVMs ignore the proxy env vars above; the agent jar translates
         // them into system properties + an Authenticator at JVM start
         // (see java-proxy-agent.ts). Composed against the inherited value
-        // so a caller's own JAVA_TOOL_OPTIONS survives.
+        // so a caller's own JAVA_TOOL_OPTIONS survives: the masked one when
+        // it is masked, since this --setenv replaces the one above.
         const javaToolOptions = buildJavaToolOptions({
           agentJarPath: javaAgentJarPath,
           unsetEnvVars,
-          inherited: process.env.JAVA_TOOL_OPTIONS,
+          inherited:
+            setEnvVars?.JAVA_TOOL_OPTIONS ?? process.env.JAVA_TOOL_OPTIONS,
         })
         if (javaToolOptions !== undefined) {
           bwrapArgs.push('--setenv', 'JAVA_TOOL_OPTIONS', javaToolOptions)
@@ -3658,17 +3802,23 @@ export async function wrapCommandWithSandboxLinux(
     }
 
     // ========== FILESYSTEM RESTRICTIONS ==========
-    const { args: fsArgs, mandatoryDenyArgs } = await generateFilesystemArgs(
+    const {
+      args: fsArgs,
+      mandatoryDenyArgs,
+      filePlaceholders,
+    } = await generateFilesystemArgs(
       readConfig,
       writeConfig,
       maskedFileBinds,
       maskedFileStoreDir,
+      degradeToDenyPaths,
       mandatoryDenySearchDepth,
       allowGitConfig,
       allowGitmodules,
       allowIdeDirectories,
       abortSignal,
     )
+    makeSocketMountPoints(filePlaceholders, bwrapPath ?? whichSync('bwrap'))
     const mountsStart = bwrapArgs.length
     bwrapArgs.push(...fsArgs)
     const mounts = {

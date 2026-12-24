@@ -737,6 +737,22 @@ describe('policies for non-re-signable SigV4 shapes', () => {
       expect(state.captured).toBeUndefined()
     }, 20000)
 
+    test('presigned with SigV4A', async () => {
+      state.captured = undefined
+      const target =
+        '/key?X-Amz-Algorithm=AWS4-ECDSA-P256-SHA256' +
+        `&X-Amz-Credential=${encodeURIComponent(`${state.fakeAkid}/20260715/${SERVICE}/aws4_request`)}` +
+        '&X-Amz-Date=20260715T000000Z&X-Amz-Expires=3600&X-Amz-Region-Set=*' +
+        '&X-Amz-SignedHeaders=host&X-Amz-Signature=ff00'
+      const r = await curlViaProxy(
+        state.proxyPort!,
+        `https://${DEST}:${state.upstreamPort}${target}`,
+      )
+      expect(r.status).toBe(403)
+      expect(r.body).toContain('credentials.sigv4.presigned')
+      expect(state.captured).toBeUndefined()
+    }, 20000)
+
     test('sigv4a', async () => {
       state.captured = undefined
       const r = await curlViaProxy(
@@ -760,17 +776,26 @@ describe('policies for non-re-signable SigV4 shapes', () => {
       expect(state.captured).toBeDefined()
     }, 20000)
 
-    test('a junk Authorization header does not bypass the presigned policy', async () => {
-      state.captured = undefined
-      const r = await curlViaProxy(
-        state.proxyPort!,
-        `https://${DEST}:${state.upstreamPort}${presignedTarget(state.fakeAkid)}`,
-        { headers: ['Authorization: Basic dXNlcjpwYXNz'] },
-      )
-      expect(r.status).toBe(403)
-      expect(r.body).toContain('presigned')
-      expect(state.captured).toBeUndefined()
-    }, 20000)
+    for (const [what, authorization] of [
+      ['a junk Authorization header', 'Basic dXNlcjpwYXNz'],
+      [
+        'another key id in Authorization',
+        'AWS4-HMAC-SHA256 Credential=AKIDUNRELATEDEXAMPLE/20150830/us-east-1/s3/aws4_request, ' +
+          'SignedHeaders=host, Signature=ff00',
+      ],
+    ]) {
+      test(`${what} does not bypass the presigned policy`, async () => {
+        state.captured = undefined
+        const r = await curlViaProxy(
+          state.proxyPort!,
+          `https://${DEST}:${state.upstreamPort}${presignedTarget(state.fakeAkid)}`,
+          { headers: [`Authorization: ${authorization}`] },
+        )
+        expect(r.status).toBe(403)
+        expect(r.body).toContain('presigned')
+        expect(state.captured).toBeUndefined()
+      }, 20000)
+    }
 
     test('junk Authorization + unmasked presigned query stays untouched', async () => {
       state.captured = undefined
