@@ -88,7 +88,9 @@ describe('isValidAllowedDomainEntry', () => {
           const entry = wildcard + labels.join('.') + suffix
           fc.pre(isValidAllowedDomainEntry(entry))
           const { hostPattern, port = 443 } = splitDomainPatternPort(entry)
-          const host = canonicalizeHost(hostPattern.replace(/^\*/, 'any'))!
+          // Of `*.[a.b]` the brackets are dropped, as they are of `[a.b]`.
+          const base = canonicalizeHost(hostPattern.replace(/^\*\./, ''))!
+          const host = hostPattern.startsWith('*.') ? `any.${base}` : base
           expect(isValidHost(host)).toBe(true)
           expect(canonicalizeHost(host)).toBe(host)
           expect(matchesDomainPatternWithPort(host, port, entry)).toBe(true)
@@ -98,7 +100,7 @@ describe('isValidAllowedDomainEntry', () => {
           ).toBe(false)
         },
       ),
-      { numRuns: 1000 },
+      { numRuns: 1000, examples: [[['[a', 'b]'], '*.', '']] },
     )
   })
 })

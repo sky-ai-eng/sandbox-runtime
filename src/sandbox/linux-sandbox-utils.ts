@@ -31,6 +31,8 @@ import {
   workingDirectory,
   scanMandatoryDenyPaths,
   DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
+  wayOfAllowed,
+  warnOfPlantableLink,
 } from './sandbox-utils.js'
 import type {
   FsReadRestrictionConfig,
@@ -46,6 +48,7 @@ import {
   findHostProgram,
   hostProgram,
   hostProgramError,
+  linkJudge,
   namesOnTheWay,
   noteCommandWrites,
   plainShells,
@@ -2033,6 +2036,21 @@ function ancestorPinArgs(
  * path is visible, the source says which inode was vetted for it. */
 type RestoredMount = { source: string; dest: string }
 
+/** An allowed path as it goes back over a read deny. `source`, what the path
+ * leads to, is undefined where nothing there resolves: the name would then be
+ * the only one, and it must never be a mount's. */
+type CarveOut = {
+  path: string
+  /** Where the name lives: its parent directories resolved, its last component
+   * as written. This decides which read deny an allowRead entry is an
+   * exception to: one that is a symlink names the link, and re-allows nothing
+   * the link points at. */
+  dest: string
+  source: string | undefined
+  /** A file of the library's own. */
+  isOwn?: boolean
+}
+
 /**
  * Mount a tmpfs over a read-denied directory, then restore the allowed write
  * paths and allowRead paths the tmpfs just wiped. Returns the mounts it
@@ -2046,24 +2064,18 @@ function pushReadDenyDirMounts(
      *  a read deny is mounted where its path resolves (readDenyMountOf's
      *  landing in the caller), never on a symlink. */
     landing: string
-    allowedWritePaths: readonly string[]
-    readAllowPaths: readonly string[]
-    /** Where a path resolves to, and whether that is a resolution at all:
-     * an unresolved answer is the spelling itself, which must never become a
-     * mount source (canonicalLocationOf in the caller). */
-    resolve: (p: string) => { canonical: string; resolved: boolean }
+    allowedWrites: readonly CarveOut[]
+    allowedReads: readonly CarveOut[]
     /** What the read section hides at or around a resolved target, other
      * than this tmpfs and the denies above it (readDenialAround bound to
      * this unit's landing in the caller). */
     readDenialAround: (target: string) => string | undefined
-    /** Where a path's name lives (nameLocationOf in the caller). */
-    nameLocation: (p: string) => string
   },
 ): { restoredWrites: RestoredMount[]; restoredReads: RestoredMount[] } {
-  const { landing, allowedWritePaths, readAllowPaths } = unit
+  const { landing, allowedWrites, allowedReads } = unit
   args.push('--tmpfs', landing)
 
-  // How to bind allowed path `p` back, if it is a carve-out of this unit:
+  // How to bind an allowed path back, if it is a carve-out of this unit:
   // its name must live inside the denied directory, and so must what it
   // resolves to. Parent directories may be symlinks (/lib/x is a carve-out
   // of a tmpfs on /usr, where /lib is a link to /usr/lib). A path that is
@@ -2077,11 +2089,13 @@ function pushReadDenyDirMounts(
   // if restored only at its target), from the RESOLVED source: that is the
   // path both containment checks were made against, and naming it leaves
   // bwrap nothing to re-resolve at mount time.
-  const restorePlacementOf = (p: string): RestoredMount | undefined => {
-    const dest = unit.nameLocation(p)
+  const restorePlacementOf = ({
+    path: p,
+    dest,
+    source,
+  }: CarveOut): RestoredMount | undefined => {
     if (!isAtOrUnder(dest, landing)) return undefined
-    const { canonical: source, resolved } = unit.resolve(p)
-    if (!resolved) {
+    if (source === undefined) {
       logForDebugging(
         `[Sandbox Linux] Not restoring ${p} over denyRead tmpfs ${landing}: nothing there resolves (absent, dangling or unreadable), so the only source available is the name itself`,
         { level: 'warn' },
@@ -2115,13 +2129,13 @@ function pushReadDenyDirMounts(
 
   // tmpfs wiped any earlier write binds under this path — restore them.
   const restoredWrites: RestoredMount[] = []
-  for (const writePath of allowedWritePaths) {
-    const placement = restorePlacementOf(writePath)
+  for (const allowed of allowedWrites) {
+    const placement = restorePlacementOf(allowed)
     if (placement === undefined) continue
     args.push('--bind', placement.source, placement.dest)
     restoredWrites.push(placement)
     logForDebugging(
-      `[Sandbox Linux] Re-bound write path wiped by denyRead tmpfs: ${writePath}`,
+      `[Sandbox Linux] Re-bound write path wiped by denyRead tmpfs: ${allowed.path}`,
     )
   }
 
@@ -2129,19 +2143,19 @@ function pushReadDenyDirMounts(
   // After mounting tmpfs over the denied dir, bind back the allowed subdirectories
   // so they are readable again.
   const restoredReads: RestoredMount[] = []
-  for (const allowPath of readAllowPaths) {
-    const placement = restorePlacementOf(allowPath)
+  for (const allowed of allowedReads) {
+    const placement = restorePlacementOf(allowed)
     if (placement === undefined) continue
     // Skip only if a write path was re-bound just above AND covers
-    // allowPath. A write path that's an ancestor of the deny dir isn't
-    // re-bound (it wasn't wiped), so allowPath under it still needs
+    // it. A write path that's an ancestor of the deny dir isn't
+    // re-bound (it wasn't wiped), so an allowed path under it still needs
     // its own ro-bind here.
     if (restoredWrites.some(w => isAtOrUnder(placement.dest, w.dest))) continue
     // Bind the allowed path back over the tmpfs so it's readable
     args.push('--ro-bind', placement.source, placement.dest)
     restoredReads.push(placement)
     logForDebugging(
-      `[Sandbox Linux] Re-allowed read access within denied region: ${allowPath}`,
+      `[Sandbox Linux] Re-allowed read access within denied region: ${allowed.path}`,
     )
   }
   return { restoredWrites, restoredReads }
@@ -2254,25 +2268,19 @@ async function generateFilesystemArgs(
     }
     return canonical
   }
-  /** Where `p` resolves to, beside whether anything was resolved at all.
-   * Answered together because the answer is the spelling itself when nothing
-   * was, and a mount source must never be one of those. */
-  const canonicalLocationOf = (
-    p: string,
-  ): { canonical: string; resolved: boolean } => ({
-    canonical: canonicalForm(p),
-    resolved: !canonicalFormUnresolved.has(p),
-  })
   /** `p` as recorded, plus its canonical location when that differs. */
   const mountForms = (p: string): string[] => {
     const canonical = canonicalForm(p)
     return canonical === p ? [p] : [p, canonical]
   }
-  // Where the name `p` lives: its parent directories resolved, its last
-  // component as written. This, not what `p` resolves to, decides which read
-  // deny an allowRead entry is an exception to: an entry that is a symlink
-  // names the link, and re-allows nothing the link points at.
-  const nameLocationOf = (p: string): string => nameLocation(p, canonicalForm)
+  const writeCarveOut = (p: string): CarveOut => {
+    const source = canonicalForm(p)
+    return {
+      path: p,
+      dest: nameLocation(p, canonicalForm),
+      source: canonicalFormUnresolved.has(p) ? undefined : source,
+    }
+  }
   // Whether a canonical path lies inside the write allowlist, and so
   // whether it is stubbed and pinned at all: a path outside it is left
   // read-only by the initial --ro-bind / /. allowedWritePaths entries are
@@ -2303,25 +2311,52 @@ async function generateFilesystemArgs(
     )
   const isAllowedWriteRoot = (candidatePath: string): boolean =>
     allowedWritePaths.includes(candidatePath)
+  const canReplace = linkJudge(writeConfig)
+  // Where an allowRead path leads, `{}` where that cannot be told, or the link
+  // it is not followed through.
+  const placeOf = (p: string): { real?: string; planted?: string } => {
+    try {
+      const way = retryingTransient(() => wayOfAllowed(p, canReplace))
+      if (way.planted !== undefined) return way
+      return way.notThere === undefined ? { real: way.real || '/' } : {}
+    } catch {
+      return {}
+    }
+  }
   // Resolves symlinks, so computed on first use, which is after the
-  // mandatory-deny scan.
-  let readAllowPathsMemo: string[] | undefined
-  const readAllowPaths = (): string[] =>
-    (readAllowPathsMemo ??= (readConfig?.allowWithinDeny || []).map(p =>
-      normalizePathForSandbox(p, { literal: true }),
-    ))
-  let ownReadAllowPathsMemo: string[] | undefined
-  const ownReadAllowPaths = (): string[] =>
-    (ownReadAllowPathsMemo ??= (readConfig?.ownAllowWithinDeny ?? []).map(p =>
-      normalizePathForSandbox(p, { literal: true }),
-    ))
+  // mandatory-deny scan. An entry that is not followed is left out whole. What
+  // is mounted is what `placeOf` found: canonicalForm would look the path up
+  // once more.
+  let allowedReadsMemo: CarveOut[] | undefined
+  const allowedReads = (): CarveOut[] => {
+    if (allowedReadsMemo !== undefined) return allowedReadsMemo
+    const ownReads = new Set(readConfig?.ownAllowWithinDeny)
+    const holders = new Map<string, ReturnType<typeof placeOf>>()
+    allowedReadsMemo = []
+    for (const entry of readConfig?.allowWithinDeny ?? []) {
+      const p = path.resolve(normalizePathForSandbox(entry, { literal: true }))
+      const parent = path.dirname(p)
+      const holder = holders.get(parent) ?? placeOf(parent)
+      holders.set(parent, holder)
+      const dest = path.join(holder.real ?? parent, path.basename(p))
+      const { planted, real: source } =
+        holder.real === undefined ? holder : placeOf(dest)
+      if (planted === undefined) {
+        const isOwn = ownReads.has(entry)
+        allowedReadsMemo.push({ path: p, dest, source, isOwn })
+      } else {
+        warnOfPlantableLink(p, planted)
+      }
+    }
+    return allowedReadsMemo
+  }
   // The denyOnly entries that are credential denies, as they are spelled
   // there, and what may be an exception to a read deny of either kind.
   const credentialDenies = new Set(
     readConfig ? readConfig.credentialDenyOnly : degradeToDenyPaths,
   )
-  const readExceptionsTo = (isCredential: boolean): string[] =>
-    isCredential ? ownReadAllowPaths() : readAllowPaths()
+  const readExceptionsTo = (isCredential: boolean): CarveOut[] =>
+    allowedReads().filter(allowed => allowed.isOwn || !isCredential)
   // What the read section mounts for one denyRead entry: a tmpfs (directory)
   // or a /dev/null mask (anything else) on the entry itself; nothing when it
   // is not there; and, when it cannot be inspected, a tmpfs on the deepest
@@ -2409,7 +2444,7 @@ async function generateFilesystemArgs(
   // file ownership and permissions, which can look wrong inside the sandbox
   // ("Bad owner or permissions" under OrbStack). Throws if '/' cannot be
   // listed, a transient failure having been retried once. Computed on first
-  // use, like readAllowPaths.
+  // use, like allowedReads.
   let readDenyEntriesMemo: string[] | undefined
   const readDenyEntries = (): string[] => {
     if (readDenyEntriesMemo !== undefined) return readDenyEntriesMemo
@@ -2429,8 +2464,8 @@ async function generateFilesystemArgs(
       for (const child of children) {
         if (KERNEL_TOP_LEVEL_DIRS.includes(`/${child}`)) continue
         const childLocation = canonicalForm('/' + child)
-        const covered = readExceptionsTo(isCredential).some(allowPath =>
-          isAtOrUnder(childLocation, nameLocationOf(allowPath)),
+        const covered = readExceptionsTo(isCredential).some(allowed =>
+          isAtOrUnder(childLocation, allowed.dest),
         )
         if (covered) {
           logForDebugging(
@@ -2491,7 +2526,7 @@ async function generateFilesystemArgs(
             mount !== undefined &&
             !mount.isDirectory &&
             readExceptionsTo(isCredential).some(
-              allowPath => nameLocationOf(allowPath) === mount.landing,
+              allowed => allowed.dest === mount.landing,
             ),
         }
       }))
@@ -3257,10 +3292,8 @@ async function generateFilesystemArgs(
       mount !== undefined && isCredential ? [mount.landing] : [],
   )
   const leftOut = new Set<string>()
-  const outsideCredentials = (p: string): boolean => {
-    const landing = credentialLandings.find(at =>
-      isAtOrUnder(nameLocationOf(p), at),
-    )
+  const outsideCredentials = ({ path: p, dest }: CarveOut): boolean => {
+    const landing = credentialLandings.find(at => isAtOrUnder(dest, at))
     if (landing !== undefined && !leftOut.has(p)) {
       leftOut.add(p)
       logForDebugging(
@@ -3270,10 +3303,12 @@ async function generateFilesystemArgs(
     }
     return landing === undefined
   }
-  const restorableReadPaths = readAllowPaths().filter(
-    p => ownReadAllowPaths().includes(p) || outsideCredentials(p),
+  const restorableReads = allowedReads().filter(
+    allowed => allowed.isOwn || outsideCredentials(allowed),
   )
-  const restorableWritePaths = allowedWritePaths.filter(outsideCredentials)
+  const restorableWrites = allowedWritePaths
+    .map(writeCarveOut)
+    .filter(outsideCredentials)
 
   for (const { normalizedPath, mount, liftedFile } of readDenyPlan()) {
     if (mount === undefined) {
@@ -3317,12 +3352,10 @@ async function generateFilesystemArgs(
       const restoresNothing = isStandIn || unlistable
       const restored = pushReadDenyDirMounts(args, {
         landing,
-        allowedWritePaths: restoresNothing ? [] : restorableWritePaths,
-        readAllowPaths: restoresNothing ? [] : restorableReadPaths,
-        resolve: canonicalLocationOf,
+        allowedWrites: restoresNothing ? [] : restorableWrites,
+        allowedReads: restoresNothing ? [] : restorableReads,
         readDenialAround: restoreTarget =>
           readDenialAround(restoreTarget, landing),
-        nameLocation: nameLocationOf,
       })
       readDenyTmpfsUnits.push({ landing, ...restored })
     } else {
