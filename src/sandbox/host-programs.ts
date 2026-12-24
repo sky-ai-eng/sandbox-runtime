@@ -178,10 +178,11 @@ export function refusedNpm(): string | null {
  *
  * bash is preferred because a dash passes on no variable whose name is not an
  * identifier of the shell's: `INPUT_REPO-TOKEN`, an exported function. Not
- * `bash -p`, which drops the options of an exported `SHELLOPTS`.
+ * `bash -p`, which drops the options of an exported `SHELLOPTS`. macOS's bash,
+ * 3.2, drops them with `--posix` too, but not as `/bin/sh`, which it is there.
  */
 export function plainShells(): string[][] {
-  const bash = findHostProgram('bash')
+  const bash = process.platform === 'darwin' ? null : findHostProgram('bash')
   return [
     ...(bash === null ? [] : [[bash, '--norc', '--posix', '-c']]),
     ['/bin/sh', '-c'],
