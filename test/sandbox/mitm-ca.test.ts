@@ -10,12 +10,14 @@ import { spawnSync } from 'node:child_process'
 import {
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { join, dirname, relative } from 'node:path'
 import forge from 'node-forge'
 import {
   certThumbprint,
@@ -27,6 +29,7 @@ import {
   validateCaPair,
 } from '../../src/sandbox/mitm-ca.js'
 import { mintLeafCert } from '../../src/sandbox/mitm-leaf.js'
+import type { CredentialsConfig } from '../../src/sandbox/sandbox-config.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 import { whichSync } from '../../src/utils/which.js'
 import { isLinux, isMacOS } from '../helpers/platform.js'
@@ -102,13 +105,14 @@ describe('mitm-ca: createMitmCA', () => {
 })
 
 describe('mitm-ca: ephemeral generation', () => {
-  test('createMitmCA({}) generates a CA, writes PEMs to a temp dir', async () => {
+  test('createMitmCA({}) generates a CA, writes only its certificate to a temp dir', async () => {
     const ca = createMitmCA({})
     try {
       expect(ca.ephemeral).toBe(true)
       expect(ca.certPath).toContain('srt-ca-')
       expect(readFileSync(ca.certPath, 'utf8')).toBe(ca.certPem)
-      expect(readFileSync(ca.keyPath, 'utf8')).toBe(ca.keyPem)
+      expect(readdirSync(dirname(ca.certPath))).toEqual(['ca.crt'])
+      expect(ca.keyPath).toBe('')
       expect(ca.certPem).toContain('-----BEGIN CERTIFICATE-----')
       expect(ca.cert.subject.getField('CN').value).toBe(
         'sandbox-runtime ephemeral CA',
@@ -164,7 +168,7 @@ describe('mitm-ca: ephemeral generation', () => {
   test('disposeMitmCASync removes what disposeMitmCA does, before or after it', async () => {
     const eph = createMitmCA({})
     disposeMitmCASync(eph)
-    expect(existsSync(dirname(eph.keyPath))).toBe(false)
+    expect(existsSync(dirname(eph.certPath))).toBe(false)
     expect(existsSync(dirname(eph.trustBundlePath))).toBe(false)
     await disposeMitmCA(eph)
     disposeMitmCASync(eph)
@@ -465,7 +469,7 @@ describe('mitm-ca: a private key beside a certificate', () => {
     return path
   }
   const relabeled = (label: string): string =>
-    certPem.trim().replaceAll(' CERTIFICATE-', ` ${label}-`)
+    certPem.trim().replace(/ CERTIFICATE-/g, ` ${label}-`)
   const combined = file('combined.pem', certPem + keyPem)
   const hostExtra = process.env.NODE_EXTRA_CA_CERTS
 
@@ -515,11 +519,18 @@ describe('mitm-ca: a private key beside a certificate', () => {
     async function stdoutIn(
       command: string,
       tlsTerminate: { caCertPath?: string; caKeyPath?: string },
-      denyRead: string[],
+      filesystem: { denyRead?: string[]; allowRead?: string[] },
+      credentials?: CredentialsConfig,
     ): Promise<string> {
       await SandboxManager.initialize({
         network: { allowedDomains: [], deniedDomains: [], tlsTerminate },
-        filesystem: { denyRead, allowWrite: [], denyWrite: [] },
+        filesystem: {
+          denyRead: [],
+          allowWrite: [],
+          denyWrite: [],
+          ...filesystem,
+        },
+        credentials,
       })
       const wrapped = await SandboxManager.wrapWithSandbox(command)
       return spawnSync(wrapped, { shell: true, encoding: 'utf8' }).stdout
@@ -531,9 +542,53 @@ describe('mitm-ca: a private key beside a certificate', () => {
         `cat '${combined}'; grep 'PRIVATE KEY' "$SSL_CERT_FILE"; ` +
           `head -c 10 "$SSL_CERT_FILE"`,
         {},
-        [combined],
+        { denyRead: [combined] },
       )
       expect(stdout).toBe('-----BEGIN')
+    }, 20000)
+
+    const keyFile = file('ca.key', keyPem)
+    const keyLink = join(scratch, 'link.key')
+    symlinkSync(keyFile, keyLink)
+    const own = { caCertPath: certPath, caKeyPath: keyFile }
+    const inScratch = { denyRead: [scratch], allowRead: [scratch] }
+    const oneMasked: CredentialsConfig = {
+      envVars: [{ name: 'SRT_NO_SUCH_VARIABLE', mode: 'mask' }],
+    }
+
+    test.each([
+      ['by default', own, {}, undefined],
+      ['with credentials set', own, {}, oneMasked],
+      ['under allowRead', own, inScratch, undefined],
+      ['itself in allowRead', own, { allowRead: [keyFile] }, undefined],
+      ['named by a link', { ...own, caKeyPath: keyLink }, {}, undefined],
+      [
+        'relative',
+        { ...own, caKeyPath: relative('.', keyFile) },
+        {},
+        undefined,
+      ],
+    ] as [string, typeof own, object, CredentialsConfig | undefined][])(
+      'the key of a CA the caller supplies cannot be read: %s',
+      async (_when, tlsTerminate, filesystem, credentials) => {
+        const stdout = await stdoutIn(
+          `echo ran; cat '${keyFile}' '${keyLink}'; head -c 10 '${certPath}'`,
+          tlsTerminate,
+          filesystem,
+          credentials,
+        )
+        expect(stdout).toBe('ran\n-----BEGIN')
+      },
+      20000,
+    )
+
+    test('a certificate file of the caller that holds the key too cannot be read', async () => {
+      const stdout = await stdoutIn(
+        `echo ran; cat '${combined}'; head -c 10 "$SSL_CERT_FILE"`,
+        { caCertPath: combined, caKeyPath: keyFile },
+        { denyRead: [combined] },
+      )
+      expect(stdout).toBe('ran\n-----BEGIN')
     }, 20000)
   })
 })

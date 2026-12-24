@@ -60,11 +60,14 @@ The check does not cover:
 
 | Option                                    | Type                   | Default | Meaning                                                                 |
 | ----------------------------------------- | ---------------------- | ------- | ----------------------------------------------------------------------- |
+| `network.tlsTerminate.caCertPath`         | string                 | none    | PEM certificate of the CA to sign with, in place of one `srt` makes.    |
+| `network.tlsTerminate.caKeyPath`          | string                 | none    | PEM private key of `caCertPath`. Set both or neither.                   |
 | `network.tlsTerminate.excludeDomains`     | string array           | none    | Patterns, with the syntax of `allowedDomains`, that are not terminated. |
 | `network.tlsTerminate.extraCaCertPaths`   | string array           | none    | PEM files added to the trust bundle.                                    |
 | `network.tlsTerminate.maxTunnels`         | integer, 1 to 65536    | 256     | The most CONNECT tunnels terminated at once.                            |
 | `network.tlsTerminate.handshakeTimeoutMs` | integer, 100 to 600000 | 10000   | Time a tunnel has to finish its TLS handshake.                          |
 
+- **`caKeyPath`:** Commands cannot read this file, whatever `allowRead` says. On Linux, they can with `filesystem.disabled`.
 - **`excludeDomains`:** Matching CONNECTs are not decrypted. They obey the allowlist, but `filterRequest` and credential injection do not apply. Use it for mTLS and pinning clients.
 - **`extraCaCertPaths`:** The trust variables `srt` sets (`SSL_CERT_FILE`, and others) replace each tool's own trust configuration, so list site-local roots here. Only `CERTIFICATE` blocks are copied, and unreadable files are skipped.
 - **`maxTunnels`:** Past the limit, a CONNECT gets `503` with `X-Proxy-Error: too-many-tunnels`. Idle keep-alive tunnels count until they close. Excluded hosts do not count.

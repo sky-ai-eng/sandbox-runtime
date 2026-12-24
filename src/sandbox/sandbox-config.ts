@@ -924,7 +924,10 @@ export const NetworkConfigSchema = z.strictObject({
         .string()
         .min(1)
         .optional()
-        .describe('Path to the PEM-encoded private key for caCertPath.'),
+        .describe(
+          'Path to the PEM-encoded private key for caCertPath. Sandboxed ' +
+            'commands cannot read it.',
+        ),
       excludeDomains: z
         .array(domainPatternSchema)
         .optional()

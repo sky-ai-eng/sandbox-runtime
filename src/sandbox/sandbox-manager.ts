@@ -34,6 +34,7 @@ import {
   CRL_PATH,
   disposeMitmCA,
   disposeMitmCASync,
+  holdsPrivateKey,
   type MitmCA,
 } from './mitm-ca.js'
 import { logForDebugging } from '../utils/debug.js'
@@ -1656,7 +1657,6 @@ async function initializeSteps(
           caCertPem: p.certPem,
           caKeyPem: p.keyPem,
           caCertPath: p.certPath,
-          caKeyPath: p.keyPath,
           extraCaCertPaths: tlsTerminate.extraCaCertPaths,
         })
       } catch (e) {
@@ -2096,14 +2096,15 @@ function getCredentialRestrictions(
   credentials: CredentialsConfig | undefined,
   allowedDomains: readonly string[] | undefined,
 ): CredentialRestrictionConfig {
+  const caKeyFiles = getCaKeyFiles()
   if (!credentials) {
     return {
-      denyReadPaths: [],
+      denyReadPaths: caKeyFiles,
       unsetEnvVars: [],
       setEnvVars: {},
       maskedFileBinds: [],
       maskedFileStoreDir: undefined,
-      degradeToDenyPaths: [],
+      degradeToDenyPaths: caKeyFiles,
     }
   }
 
@@ -2161,6 +2162,7 @@ function getCredentialRestrictions(
     sentinelRegistry,
     maskedFileStore,
   )
+  degradeToDenyPaths.push(...caKeyFiles)
 
   return {
     denyReadPaths: [...new Set([...denyReadPaths, ...degradeToDenyPaths])],
@@ -2170,6 +2172,19 @@ function getCredentialRestrictions(
     maskedFileStoreDir: maskedFileStore.dirPath,
     degradeToDenyPaths,
   }
+}
+
+/**
+ * The files that hold the private key of a CA the caller supplied.
+ *
+ * THREAT: a command that reads the key can sign a certificate for any host,
+ * and whatever trusts the CA outside the sandbox accepts it.
+ */
+function getCaKeyFiles(): string[] {
+  if (!mitmCA?.keyPath) return []
+  const files = [mitmCA.keyPath]
+  if (holdsPrivateKey(mitmCA.certPem)) files.push(mitmCA.certPath)
+  return files.map(f => normalizePathForSandbox(f, { literal: true }))
 }
 
 /**
@@ -2973,7 +2988,10 @@ async function wrapWithSandboxOnce(
     // paths fall under a user-configured denyRead or credential entry.
     const ownAllowWithinDeny: string[] = []
     if (mitmCA) {
-      ownAllowWithinDeny.push(mitmCA.certPath, mitmCA.trustBundlePath)
+      ownAllowWithinDeny.push(mitmCA.trustBundlePath)
+      if (!holdsPrivateKey(mitmCA.certPem)) {
+        ownAllowWithinDeny.push(mitmCA.certPath)
+      }
     }
     // Likewise the JVM proxy agent jar JAVA_TOOL_OPTIONS points at, and the
     // process tools the command's PATH starts with.

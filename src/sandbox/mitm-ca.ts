@@ -13,7 +13,7 @@ import { sign as cryptoSign, X509Certificate } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
 import { rootCertificates, type SecureContext } from 'node:tls'
 import { logForDebugging } from '../utils/debug.js'
 import type { LeafCert } from './mitm-leaf.js'
@@ -37,8 +37,16 @@ const getTBSCertificate = (
 const PEM_CERT_BLOCK =
   /-----BEGIN ((?:X509 |TRUSTED )?CERTIFICATE)-----[\s\S]*?-----END \1-----/g
 
+/** Whether `pem` holds a private key, alone or beside a certificate. */
+export const holdsPrivateKey = (pem: string): boolean =>
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(pem)
+
 export type MitmCA = {
   certPath: string
+  /**
+   * Absolute path of the file a caller's private key was read from, which
+   * the sandbox is denied. Empty for a CA that SRT made.
+   */
   keyPath: string
   /**
    * PEM bundle the sandboxed child's trust env vars point at: this CA
@@ -198,7 +206,7 @@ export function createMitmCA(opts: {
 
 /**
  * Remove the SRT-owned temp directories for this CA: the trust-bundle dir
- * always, and the cert/key dir, a directory of its own, too when SRT
+ * always, and the cert dir, a directory of its own, too when SRT
  * generated the CA. User-supplied CA files are left alone.
  */
 export async function disposeMitmCA(ca: MitmCA): Promise<void> {
@@ -416,7 +424,7 @@ function loadCA(
   logForDebugging(`[mitm-ca] loaded CA from ${certPath}`)
   return buildMitmCA(certPem, keyPem, v.cert, v.key, {
     certPath,
-    keyPath,
+    keyPath: resolve(keyPath),
     extraCaCertPaths,
   })
 }
@@ -599,17 +607,16 @@ export function validateCaPair(
 
 function generateEphemeralCA(extraCaCertPaths?: string[]): MitmCA {
   const { certPem, keyPem, cert, key } = generateCa()
-  // Write to disk so trust env vars (NODE_EXTRA_CA_CERTS etc.) can point at
-  // a real path. mkdtemp gives us an unguessable per-process directory.
+  // The certificate goes to disk so that a command can be pointed at it.
+  // THREAT: a command could read the key from a file here and impersonate any
+  // host to the session's other commands, so the key stays in memory.
   const dir = mkdtempSync(join(tmpdir(), 'srt-ca-'))
   const certPath = join(dir, 'ca.crt')
-  const keyPath = join(dir, 'ca.key')
   writeFileSync(certPath, certPem, { mode: 0o644 })
-  writeFileSync(keyPath, keyPem, { mode: 0o600 })
   logForDebugging(`[mitm-ca] generated ephemeral CA at ${certPath}`)
   return buildMitmCA(certPem, keyPem, cert, key, {
     certPath,
-    keyPath,
+    keyPath: '',
     extraCaCertPaths,
     ephemeral: true,
   })

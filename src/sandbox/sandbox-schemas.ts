@@ -88,8 +88,9 @@ export interface FsWriteRestrictionConfig {
  *   with the bind sources regardless of allowWrite.
  * - `degradeToDenyPaths`: the subset of `denyReadPaths` that the library
  *   resolved itself — a masked file whose extract pattern matched nothing
- *   under `onExtractNoMatch: "deny"`. Each names one file that was opened,
- *   so backends must apply it literally rather than as a pattern.
+ *   under `onExtractNoMatch: "deny"`, or the private key of the caller's
+ *   TLS-termination CA. Each names one file that was opened, so backends
+ *   must apply it literally rather than as a pattern.
  */
 export interface CredentialRestrictionConfig {
   denyReadPaths: string[]
