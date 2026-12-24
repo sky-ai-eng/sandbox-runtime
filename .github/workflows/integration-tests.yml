@@ -278,9 +278,16 @@ jobs:
       # `cargo test` also builds the srt-win.exe that the smoke scripts run.
       - name: Build, test, and lint srt-win (Windows)
         if: matrix.part == 'rust-and-exec'
-        shell: bash
+        # Not bash: Git's turns on the backup and restore privileges for what
+        # it starts, and with those no object's permissions refuse the tests.
+        shell: pwsh
         working-directory: vendor/srt-win-src
         run: |
+          # pwsh does NOT fail the step on a native command's non-zero
+          # exit by default — without this, `cargo test` failing would
+          # be masked by `cargo clippy` exiting 0 on the next line.
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo test   --release --locked
           cargo clippy --release --locked --all-targets -- -D warnings
           cargo clippy --release --locked --features test-hooks --all-targets -- -D warnings
