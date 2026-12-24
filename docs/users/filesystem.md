@@ -69,6 +69,7 @@ A `denyRead` or `denyWrite` entry whose path goes through a symbolic link also d
 - Where the sandbox cannot tell what an entry leads to, such as a link to a name that is too long, no command starts. The error begins with `Cannot deny access to` and names the path.
 - An entry that is a link to `/`, or to something in `/dev`, denies only the link.
 - Of a pattern, only the part before its first wildcard is followed. With `denyWrite: ["packages/*/secret"]` and `packages/a` a link to another writable directory, the `secret` in that directory is not denied. Name the directory in an entry of its own.
+- A link's target that goes up with `..` from `/System/Volumes/Data/Users`, or from another folder there that macOS also shows at `/`, leads somewhere else than the entry denies. Name the path itself.
 - Links are followed when the command is wrapped. A link that something outside the sandbox changes while the command runs is not followed again.
 - An `allowWrite` entry allows the path a link leads to only for a path under `/tmp` or `/var` that exists when the command is wrapped. Write `/private/tmp/new` to allow one that does not exist yet.
 
