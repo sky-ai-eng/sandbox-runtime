@@ -536,6 +536,9 @@ export function createHttpProxyServer(options: HttpProxyServerOptions): Server {
     }
   }
 
+  const openUpstreams = new Set<Socket>()
+  server.once('close', () => openUpstreams.forEach(u => u.destroy()))
+
   // Handle CONNECT requests for HTTPS traffic
   server.on('connect', async (req, socket, head) => {
     // Attach error handler immediately to prevent unhandled errors
@@ -986,7 +989,7 @@ export function createHttpProxyServer(options: HttpProxyServerOptions): Server {
       // (Node delivers these as the `head` buffer, not via the socket stream),
       // plus anything the ClientHello sniff consumed when mitmCA is on.
       if (head.length) upstream.write(head)
-      relayTunnel(socket, upstream)
+      relayTunnel(socket, upstream, openUpstreams)
       upstream.on('error', err => {
         logForDebugging(`CONNECT tunnel failed: ${describeError(err)}`, {
           level: 'error',

@@ -5,7 +5,7 @@ import { readSync } from 'node:fs'
 import { connect, createServer, type AddressInfo, type Socket } from 'node:net'
 import { text } from 'node:stream/consumers'
 import { join } from 'node:path'
-import { holdErrorsUntilRead } from '../../src/sandbox/parent-tunnel.js'
+import { readBeforeClosing } from '../../src/sandbox/parent-tunnel.js'
 
 // What one side of an opaque tunnel sent before it closed reaches the other.
 // The runtimes' sockets differ, so the scenarios (fixtures/opaque-tunnels.mjs)
@@ -53,13 +53,22 @@ describe.each(RUNS.map(run => ({ ...run, run })))(
       ).toBe(0)
     }, 60_000)
 
+    test('an origin that refuses an upload: a client that sends it all before it reads can, and then gets every byte', async () => {
+      expect(
+        await outcome(
+          'the origin refuses an upload, and the client sends it all before it reads',
+        ),
+      ).toBe(0)
+    }, 60_000)
+
     // Under Bun 1.4.2 the HTTP proxy behind the mux takes in all that a
     // client sends, so nothing is left in the mux to lose.
-    test.skipIf(
+    const queuesNoUpload =
       route === 'mux' &&
-        name === 'Bun' &&
-        Bun.semver.order(Bun.version, '1.4.4') < 0,
-    )(
+      name === 'Bun' &&
+      Bun.semver.order(Bun.version, '1.4.4') < 0
+
+    test.skipIf(queuesNoUpload)(
       'a client that sends and closes: a slow origin gets every byte',
       async () => {
         expect(await outcome('the client closes on a slow origin')).toBe(0)
@@ -70,11 +79,24 @@ describe.each(RUNS.map(run => ({ ...run, run })))(
     test.each([
       'the client is gone, with an answer queued for it',
       'the origin fails',
+      'the origin fails, and the client never reads',
       'the client has ended, and never reads its answer',
     ])(
       '%s: both sides are closed',
       async scenario => {
         expect(await outcome(scenario)).toBe('closed')
+      },
+      60_000,
+    )
+
+    test.skipIf(queuesNoUpload)(
+      'nothing is left open once the proxy has closed',
+      async () => {
+        expect(
+          await outcome(
+            'the client has ended on a slow origin, and the proxy closes',
+          ),
+        ).toBe('closed')
       },
       60_000,
     )
@@ -106,7 +128,7 @@ describe('a write that fails because the other side has hung up', () => {
     async reader => {
       const [near, far] = await pair()
       const [bell, ringer] = await pair()
-      holdErrorsUntilRead(near)
+      readBeforeClosing(near)
       let answer = ''
       near.on('data', (chunk: Buffer) => (answer += chunk.toString()))
       const closed = new Promise(resolve => near.once('close', resolve))

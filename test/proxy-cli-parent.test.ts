@@ -10,7 +10,10 @@ import {
   writeFileSync,
 } from 'node:fs'
 import type { IncomingHttpHeaders, RequestListener } from 'node:http'
-import { createServer as createHttpsServer } from 'node:https'
+import {
+  createServer as createHttpsServer,
+  request as httpsRequest,
+} from 'node:https'
 import {
   type AddressInfo,
   connect,
@@ -30,6 +33,7 @@ import {
 } from '../src/sandbox/mitm-ca.js'
 import { mintLeafCert } from '../src/sandbox/mitm-leaf.js'
 import { connectViaParentProxy } from '../src/sandbox/parent-proxy.js'
+import { ParentTunnelAgent } from '../src/sandbox/parent-tunnel.js'
 import { fakeDecider } from './helpers/fake-decider.js'
 
 // SRT_TEST_PROXY runs these against a build, such as "node dist/srt-proxy.mjs".
@@ -570,6 +574,31 @@ describe.skipIf(BUN_TOO_OLD || process.platform === 'win32')(
         expect(reply).toStartWith('HTTP/1.1 413')
       },
     )
+
+    test('an answer of no stated length stays whole, though more of the upload goes out as it ends', async () => {
+      const s = await setup({
+        scheme: 'http',
+        serve: (_req, res) =>
+          res.socket!.end('HTTP/1.1 413 No\r\nConnection: close\r\n\r\nwhole'),
+      })
+      const { port } = s.parent.address() as AddressInfo
+      const agent = new ParentTunnelAgent(
+        { url: new URL(`http://localhost:${port}`) },
+        { ca: trusted.certPem },
+      )
+      cleanups.push(() => agent.destroy())
+      const req = httpsRequest({ agent, host: HOST, method: 'POST' })
+      const text = new Promise<string>((resolve, reject) => {
+        req.on('error', reject).on('response', res => {
+          req.write('more')
+          let answer = ''
+          res.on('data', (chunk: Buffer) => (answer += chunk.toString()))
+          res.on('error', reject).on('end', () => resolve(answer))
+        })
+      })
+      req.write('upload')
+      expect(await text).toBe('whole')
+    })
 
     test('large bodies arrive whole in both directions', async () => {
       const body = randomBytes(16 * MIB)

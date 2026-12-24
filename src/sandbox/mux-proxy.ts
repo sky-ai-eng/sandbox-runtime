@@ -103,8 +103,9 @@ export function createMuxProxyServer(opts: MuxProxyOptions): MuxProxyServer {
   let backendSocketPath: string | undefined
   let backendTcpPort: number | undefined
 
-  // Track every accepted client socket so close() can tear them down
-  // immediately rather than waiting for in-flight tunnels to drain.
+  // Track every accepted client socket, and the backend's end of each, so
+  // close() can tear them down immediately rather than waiting for in-flight
+  // tunnels to drain.
   const openSockets = new Set<Socket>()
 
   function dispatchHttp(client: Socket): void {
@@ -148,7 +149,7 @@ export function createMuxProxyServer(opts: MuxProxyOptions): MuxProxyServer {
         )
       }
     })
-    relayTunnel(client, upstream)
+    relayTunnel(client, upstream, openSockets)
   }
 
   const server = createServer(client => {

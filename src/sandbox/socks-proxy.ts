@@ -250,7 +250,7 @@ export function createSocksProxyServer(
           return
         }
         sendStatus('REQUEST_GRANTED')
-        relayTunnel(conn.socket, upstream)
+        relayTunnel(conn.socket, upstream, openSockets)
       })
       .catch(err => {
         logForDebugging(
@@ -271,12 +271,12 @@ export function createSocksProxyServer(
       })
   })
 
-  // Track every injected client socket so close() can tear them down
-  // immediately. A SOCKS connection still inside `dialDirect()`
-  // (CONNECT_TIMEOUT_MS, parent-proxy.ts) or mid-relay would otherwise hold
-  // reset() open until it expires. The library's internal net.Server is never
-  // .listen()ed — the mux owns accept — so there's no listener to close; we
-  // only destroy sockets.
+  // Track every injected client socket, and the upstream of each relay, so
+  // close() can tear them down immediately. A SOCKS connection still inside
+  // `dialDirect()` (CONNECT_TIMEOUT_MS, parent-proxy.ts) or mid-relay would
+  // otherwise hold reset() open until it expires. The library's internal
+  // net.Server is never .listen()ed — the mux owns accept — so there's no
+  // listener to close; we only destroy sockets.
   const openSockets = new Set<Socket>()
 
   return {

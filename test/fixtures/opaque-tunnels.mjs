@@ -126,6 +126,16 @@ const scenarios = {
     }
     return missing(client, sent)
   },
+  async 'the origin refuses an upload, and the client sends it all before it reads'() {
+    const { client, origin, proxy } = await openTunnel()
+    const sent = await fill(origin, () => proxy.upstream.readableLength > 0)
+    let uploaded = false
+    client.write(Buffer.alloc(32 << 20), () => (uploaded = true))
+    await until('an upload', () => proxy.upstream.writableLength > 0)
+    origin.destroy()
+    await until('the upload', () => uploaded)
+    return missing(client, sent)
+  },
   async 'the client closes on a slow origin'() {
     const { client, origin, proxy } = await openTunnel()
     const sent = await fill(client, () => proxy.upstream.writableLength > 0)
@@ -146,12 +156,32 @@ const scenarios = {
     origin.resetAndDestroy()
     return allClosed(client, proxy.client, proxy.upstream)
   },
+  async 'the origin fails, and the client never reads'() {
+    TUNNEL_TIMEOUTS.stalledMs = 200
+    const { origin, proxy } = await openTunnel()
+    await fill(origin, () => proxy.upstream.readableLength > 0)
+    origin.resetAndDestroy()
+    return allClosed(proxy.client, proxy.upstream)
+  },
   async 'the client has ended, and never reads its answer'() {
     TUNNEL_TIMEOUTS.stalledMs = 200
     const { client, origin, proxy } = await openTunnel()
     await fill(origin, () => proxy.client.writableLength > 0)
     client.end()
     origin.end()
+    return allClosed(proxy.client, proxy.upstream)
+  },
+  // The last, since it closes the proxy.
+  async 'the client has ended on a slow origin, and the proxy closes'() {
+    TUNNEL_TIMEOUTS.stalledMs = 300_000
+    const { client, proxy } = await openTunnel()
+    await fill(client, () => proxy.upstream.writableLength > 0)
+    client.end()
+    await until('the end', () => proxy.client.readableEnded)
+    if (ROUTE === 'http') {
+      proxy.client.destroy()
+      front.close()
+    } else void { socks, mux }[ROUTE].close()
     return allClosed(proxy.client, proxy.upstream)
   },
 }
