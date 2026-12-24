@@ -3,7 +3,7 @@ import * as path from 'path'
 import * as fs from 'fs'
 import { getPlatform } from '../utils/platform.js'
 import { logForDebugging } from '../utils/debug.js'
-import { realPathOf } from '../utils/real-path.js'
+import { realPathOf, wayTo } from '../utils/real-path.js'
 import { trimTrailingSeparators } from '../utils/trailing-separators.js'
 import {
   denyGlobRegex,
@@ -31,6 +31,12 @@ export const DANGEROUS_FILES = [
   '.zprofile',
   '.zlogin',
   '.zlogout',
+  // zsh runs the compiled copy of a file in its place, unless it is older.
+  '.zshenv.zwc',
+  '.zshrc.zwc',
+  '.zprofile.zwc',
+  '.zlogin.zwc',
+  '.zlogout.zwc',
   '.profile',
   '.ripgreprc',
   '.mcp.json',
@@ -46,18 +52,42 @@ export function getDangerousFiles(allowGitmodules = false): string[] {
 
 /**
  * What a write deny on the single file `file` names, whether or not it is
- * there: its own name, and the file it leads to if it is a link. Nothing if it
- * is no regular file: a deny on a directory would take in everything below it,
- * and a device or a pipe has no content to keep. POSIX only.
+ * there: `file` as spelled, which keeps a link on the way to it in place on
+ * macOS, where that name is, and the file it leads to. Nothing if it is a
+ * directory, below which everything would be denied, or a device or a pipe,
+ * which has no content to keep. POSIX only.
  */
 export function fileDenyPaths(file: string): string[] {
   try {
-    if (!fs.statSync(file).isFile()) return []
+    const stat = fs.statSync(file)
+    // A socket is the mount point of a command still running: the file is
+    // absent, and denied like any other that is.
+    if (!stat.isFile() && !stat.isSocket()) return []
   } catch {
     // Absent, or not to be looked at.
   }
-  const canonicalOf = (p: string): string => pathSpellings(p).at(-1) ?? p
-  return [...new Set([nameLocation(file, canonicalOf), canonicalOf(file)])]
+  return [
+    ...new Set([file, nameLocation(file, whereItLeads), whereItLeads(file)]),
+  ]
+}
+
+/**
+ * Where `p` leads: every link on the way resolved, and the names that are not
+ * there yet put where they would be made. A path that cannot be followed is
+ * given back as written.
+ */
+function whereItLeads(p: string): string {
+  try {
+    return realPathOf(p)
+  } catch {
+    // Not all of it is there, or can be looked at.
+  }
+  try {
+    const { real, rest } = wayTo(path.resolve(p))
+    return path.resolve(realPathOf(real || '/'), ...rest)
+  } catch {
+    return p
+  }
 }
 
 /**
@@ -178,13 +208,16 @@ function unlistedStandIn(unlisted: string): string | undefined {
  * repository would be passed over. So an entry with no type is asked for
  * one, at the cost of a call; a link is `other`, since none is followed.
  */
-function kindOf(entry: fs.Dirent, dir: string): 'file' | 'directory' | 'other' {
+function kindOf(
+  entry: fs.Dirent,
+  dir: string,
+): 'file' | 'directory' | 'socket' | 'other' {
   if (entry.isDirectory()) return 'directory'
   if (entry.isFile()) return 'file'
+  if (entry.isSocket()) return 'socket'
   if (
     entry.isSymbolicLink() ||
     entry.isFIFO() ||
-    entry.isSocket() ||
     entry.isCharacterDevice() ||
     entry.isBlockDevice()
   ) {
@@ -192,6 +225,7 @@ function kindOf(entry: fs.Dirent, dir: string): 'file' | 'directory' | 'other' {
   }
   try {
     const stat = fs.lstatSync(path.join(dir, entry.name))
+    if (stat.isSocket()) return 'socket'
     return stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'other'
   } catch {
     return 'other'
@@ -410,7 +444,13 @@ function mandatoryDenyScanner({
         const name = normalizeCaseForComparison(entry.name)
         const kind = kindOf(entry, dir)
         // A link is not followed, and one at a protected name is not found.
-        if (kind === 'file' && files.has(name)) {
+        // THREAT: a socket at one, a directory's name too, is the mount point
+        // of a command running in `dir`. Removing it ends that command's deny.
+        if (
+          (kind === 'file' && files.has(name)) ||
+          (kind === 'socket' &&
+            (files.has(name) || directories.some(d => d.join('/') === name)))
+        ) {
           found.push({ holder: dir, name: entry.name })
         }
         if (kind !== 'directory') continue

@@ -78,6 +78,28 @@ function getDefaultConfig(): SandboxRuntimeConfig {
 }
 
 /**
+ * Whether `file` is the empty file bubblewrap makes, read-only for everybody,
+ * where it mounts over a path that is absent. The default settings file is
+ * such a path while a command runs that may write the home directory, and
+ * after an `srt` that was killed.
+ */
+function isMountPointFile(file: string): boolean {
+  if (process.platform !== 'linux') return false
+  const stat = fs.statSync(file, { throwIfNoEntry: false })
+  return stat?.size === 0 && (stat.mode & 0o777) === 0o444
+}
+
+/**
+ * The signals that end the command, and `srt` with it once it has cleaned up.
+ * Windows has no SIGHUP to send to a process.
+ */
+const ENDING_SIGNALS: readonly NodeJS.Signals[] = [
+  'SIGINT',
+  'SIGTERM',
+  ...(process.platform === 'win32' ? [] : ['SIGHUP' as const]),
+]
+
+/**
  * `config`, with writes denied to the settings file it was loaded from and to
  * the default one, there or not. Not on Windows, whose backend has none of
  * the always-on write protections.
@@ -425,6 +447,13 @@ async function main(): Promise<void> {
               runtimeConfig = getDefaultConfig()
               break
             case 'empty':
+              if (!options.settings && isMountPointFile(configPath)) {
+                logForDebugging(
+                  `${configPath} is a mount point, using default config`,
+                )
+                runtimeConfig = getDefaultConfig()
+                break
+              }
               // A file truncated to nothing is exactly the case where
               // falling back would drop rules that were in force yesterday.
               refuseSettings(
@@ -529,12 +558,10 @@ async function main(): Promise<void> {
           const interrupted = new AbortController()
           const interrupt = (signal: NodeJS.Signals): void =>
             interrupted.abort(new Error(`interrupted by ${signal}`))
-          process.once('SIGINT', interrupt)
-          process.once('SIGTERM', interrupt)
+          for (const signal of ENDING_SIGNALS) process.once(signal, interrupt)
           const aboutToSpawn = (): void => {
             interrupted.signal.throwIfAborted()
-            process.off('SIGINT', interrupt)
-            process.off('SIGTERM', interrupt)
+            for (const signal of ENDING_SIGNALS) process.off(signal, interrupt)
           }
 
           // Initialize sandbox with config
@@ -641,7 +668,7 @@ async function main(): Promise<void> {
             }
 
             if (signal) {
-              if (signal === 'SIGINT' || signal === 'SIGTERM') {
+              if (ENDING_SIGNALS.includes(signal)) {
                 process.exit(0)
               } else {
                 console.error(`Process killed by signal: ${signal}`)
@@ -753,13 +780,11 @@ async function main(): Promise<void> {
           }
 
           // Handle cleanup on interrupt
-          process.on('SIGINT', () => {
-            child?.kill('SIGINT')
-          })
-
-          process.on('SIGTERM', () => {
-            child?.kill('SIGTERM')
-          })
+          for (const signal of ENDING_SIGNALS) {
+            process.on(signal, () => {
+              child?.kill(signal)
+            })
+          }
         } catch (error) {
           console.error(
             `Error: ${error instanceof Error ? error.message : String(error)}`,

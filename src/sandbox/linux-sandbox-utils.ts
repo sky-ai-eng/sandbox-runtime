@@ -543,19 +543,28 @@ async function linuxGetMandatoryDenyPaths(
 // be cleaned up explicitly.
 const bwrapMountPoints: Set<string> = new Set()
 
-// Those of them that are sockets made here (see makeSocketMountPoints), as
-// they were when made.
-const socketMountPoints = new Map<string, fs.Stats>()
+// Those of them that are sockets made here (see makeSocketMountPoints), each
+// with a descriptor of its socket. One socket serves a whole directory.
+const socketMountPoints = new Map<string, number>()
+
+// Those descriptors. They stay open until the clean-up, because an inode
+// number is given to another file as soon as nothing holds its own.
+const heldSockets: number[] = []
+
+/** Whether the file `fd` was opened on is what is at `p`. */
+function isAt(fd: number, p: string): boolean {
+  const { dev, ino } = fs.fstatSync(fd)
+  const there = fs.lstatSync(p, { throwIfNoEntry: false })
+  return there?.ino === ino && there.dev === dev
+}
 
 /**
  * Whether the socket made here is still what is at `mountPoint`. Another
- * program's may be there by now, and its inode can be the one ours had.
+ * program's may be there by now.
  */
 function isOurSocket(mountPoint: string): boolean {
-  const ours = socketMountPoints.get(mountPoint)
-  if (ours === undefined) return false
-  const stat = fs.lstatSync(mountPoint, { throwIfNoEntry: false })
-  return stat?.ino === ours.ino && stat.mtimeMs === ours.mtimeMs
+  const fd = socketMountPoints.get(mountPoint)
+  return fd !== undefined && isAt(fd, mountPoint)
 }
 
 /**
@@ -603,6 +612,12 @@ function makeSocketMountPoints(
       // Bound when this returns. `exclusive`, or a cluster worker would have
       // its primary bind the path, where the descriptor is another one.
       server.listen({ path: bound, exclusive: true })
+      const socket = fs.openSync(bound, O_PATH | fs.constants.O_NOFOLLOW)
+      heldSockets.push(socket)
+      // THREAT: a command still running in this directory could put a symlink
+      // in place of the bound name, before this or before a link below is
+      // made, and the mount would land where it leads.
+      if (!fs.fstatSync(socket).isSocket()) throw new Error('it was replaced')
       for (const dest of listed) {
         if (path.dirname(dest) !== dir) continue
         const entry = `${parent}/${path.basename(dest)}`
@@ -613,11 +628,7 @@ function makeSocketMountPoints(
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue
           throw err
         }
-        // THREAT: a command still running in this directory could put a
-        // symlink in place of the bound name, and the mount would land where
-        // it leads.
-        const stat = fs.lstatSync(entry)
-        if (stat.isSocket()) socketMountPoints.set(dest, stat)
+        if (isAt(socket, entry)) socketMountPoints.set(dest, socket)
         else fs.unlinkSync(entry)
       }
     } catch (err) {
@@ -1174,6 +1185,7 @@ export function cleanupBwrapMountPoints(opts?: { force?: boolean }): void {
   }
   bwrapMountPoints.clear()
   socketMountPoints.clear()
+  for (const fd of heldSockets.splice(0)) fs.closeSync(fd)
   if (emptyMountSourceDir !== undefined) {
     try {
       // rmdirSync, not a recursive remove: it neither follows a symlink nor

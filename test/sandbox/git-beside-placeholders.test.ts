@@ -11,6 +11,7 @@ import {
   realpathSync,
   rmSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
@@ -236,6 +237,51 @@ describe.if(isLinux && bwrapCanNamespace())(
       expect(readdirSync('.').sort()).toEqual(['.git', 'done', 'new', 'sub'])
     })
 
+    // A mount point that goes takes the mount with it, in every sandbox.
+    it('are held by a sandbox above against its command', async () => {
+      process.chdir('sub')
+      const running = spawn(
+        await wrap(
+          `echo BOOTED; until [ -e done ]; do sleep 0.05; done
+           for name in .bashrc .vscode; do echo x > $name; done`,
+        ),
+        { shell: true, env },
+      )
+      const ended = new Promise(resolve => running.on('exit', resolve))
+      try {
+        await new Promise(resolve => running.stdout.once('data', resolve))
+        process.chdir('..')
+
+        const { stdout } = await sandboxed(
+          `for name in .bashrc .vscode; do
+             rm -f sub/$name && echo removed $name
+             mv sub/$name aside && echo moved $name
+           done`,
+        )
+        expect(stdout).toBe('')
+        cleanupBwrapMountPoints()
+      } finally {
+        writeFileSync(join(REPO, 'sub', 'done'), '')
+        await ended
+      }
+      cleanupBwrapMountPoints()
+      expect(readdirSync('sub').sort()).toEqual(['done', 'tracked'])
+    })
+
+    it('are all removed when a program outside changed one of them', async () => {
+      const descriptors = () => readdirSync('/proc/self/fd').length
+      const before = descriptors()
+      await wrap('true')
+      utimesSync('.env', 1, 1)
+      chmodSync('.env', 0o600)
+
+      cleanupBwrapMountPoints()
+
+      expect(readdirSync('.').sort()).toEqual(['.git', 'sub'])
+      expect(readdirSync('sub')).toEqual(['tracked'])
+      expect(descriptors()).toBe(before)
+    })
+
     it('works below a path longer than the address of a socket', async () => {
       const deep = join(BASE, 'd'.repeat(120))
       git(`clone -q . ${deep}`)
@@ -246,19 +292,24 @@ describe.if(isLinux && bwrapCanNamespace())(
       )
     })
 
-    it('leaves a socket that another program put at the path', async () => {
-      await wrap('true')
-      unlinkSync('.env')
-      const server = createServer()
-      await new Promise<void>(resolve => server.listen('.env', resolve))
-      try {
-        cleanupBwrapMountPoints()
+    // The only mount point in sub: its inode number is free once it is gone.
+    it.each(['.env', 'sub/.env'])(
+      'leaves a socket that another program put at %s',
+      async name => {
+        await wrap('true')
+        unlinkSync(name)
+        const server = createServer()
+        await new Promise<void>(resolve => server.listen(name, resolve))
+        try {
+          cleanupBwrapMountPoints()
 
-        expect(readdirSync('.').sort()).toEqual(['.env', '.git', 'sub'])
-      } finally {
-        server.close()
-      }
-    })
+          expect(lstatSync(name).isSocket()).toBe(true)
+          expect(existsSync('.bashrc')).toBe(false)
+        } finally {
+          server.close()
+        }
+      },
+    )
 
     it('leaves the mount points to a bubblewrap that takes no socket for one', async () => {
       const old = join(BASE, 'bwrap')

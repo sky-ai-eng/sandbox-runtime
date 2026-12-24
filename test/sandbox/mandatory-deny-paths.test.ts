@@ -42,6 +42,7 @@ import {
   normalizePathForSandbox,
   scanMandatoryDenyPaths,
   scanMandatoryDenyPathsSync,
+  ripgrepConfigDenyPaths,
   submoduleRepositories,
 } from '../../src/sandbox/sandbox-utils.js'
 import {
@@ -49,7 +50,7 @@ import {
   holdScanListings,
   listScanWithoutTypes,
 } from '../helpers/mandatory-scan.js'
-import { isLinux, isSupportedPlatform } from '../helpers/platform.js'
+import { isLinux, isMacOS, isSupportedPlatform } from '../helpers/platform.js'
 
 /**
  * Integration tests for mandatory deny paths.
@@ -208,6 +209,12 @@ describe.if(isSupportedPlatform)(
         ['bash, when it ends', ['.bash_logout']],
         ['zsh', ['.zshenv', '.zprofile', '.zshrc', '.zlogin']],
         ['zsh, when it ends', ['.zlogout']],
+        [
+          'zsh, compiled',
+          ['.zshenv', '.zprofile', '.zshrc', '.zlogin', '.zlogout'].map(
+            name => `${name}.zwc`,
+          ),
+        ],
       ])('holds every file read by %s', async (_, names) => {
         for (const name of names) {
           writeFileSync(name, ORIGINAL_CONTENT)
@@ -273,6 +280,53 @@ describe.if(isSupportedPlatform)(
         expect(result.success).toBe(false)
         cleanupBwrapMountPoints({ force: true })
         expect(existsSync(CONFIG)).toBe(false)
+      })
+
+      // On Linux the first one has a mount point at the path by then.
+      it('is not made by a second command beside a first', async () => {
+        process.env.RIPGREP_CONFIG_PATH = CONFIG
+        await runSandboxed('true')
+
+        const result = await runSandboxed(
+          `rm -f ${CONFIG}; echo ${MODIFIED_CONTENT} > ${CONFIG}`,
+        )
+
+        expect(result.success).toBe(false)
+        cleanupBwrapMountPoints({ force: true })
+        expect(existsSync(CONFIG)).toBe(false)
+      })
+
+      it('is denied as spelled, and where it leads', () => {
+        const real = join(realpathSync(HOLDER), 'real')
+        mkdirSync(real)
+        symlinkSync('real', join(HOLDER, 'folder'))
+        symlinkSync('real/not/yet', CONFIG)
+
+        for (const [spelling, leadsTo] of [
+          [join(HOLDER, 'folder', 'config'), join(real, 'config')],
+          [CONFIG, join(real, 'not', 'yet')],
+        ]) {
+          process.env.RIPGREP_CONFIG_PATH = spelling
+          const denied = ripgrepConfigDenyPaths()
+          expect(denied).toContain(spelling)
+          expect(denied).toContain(leadsTo)
+        }
+      })
+
+      // On Linux nothing can be mounted on a link, which stays the command's.
+      it.if(isMacOS)('is not replaced with the folder it is in', async () => {
+        const holder = realpathSync(HOLDER)
+        mkdirSync(join(holder, 'real'))
+        writeFileSync(join(holder, 'real', 'config'), ORIGINAL_CONTENT)
+        symlinkSync('real', join(holder, 'folder'))
+        const spelling = join(holder, 'folder', 'config')
+        process.env.RIPGREP_CONFIG_PATH = spelling
+
+        await runSandboxed(
+          `cd ${holder}; rm folder; mv folder aside; mkdir folder; echo ${MODIFIED_CONTENT} > folder/config`,
+        )
+
+        expect(readFileSync(spelling, 'utf8')).toBe(ORIGINAL_CONTENT)
       })
 
       it.each([

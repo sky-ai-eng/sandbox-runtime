@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, test, expect } from 'bun:test'
 import { spawn, spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -347,6 +348,19 @@ describe('CLI', () => {
       expect(existsSync(join(home, 'other'))).toBe(true)
     })
 
+    test('do not make the file that a link to nothing leads to', () => {
+      const target = join(home, 'project', 'dotfile')
+      writeFileSync(named, settings())
+      symlinkSync(target, byDefault)
+
+      const { status } = runCli(['--settings', named, '-c', attack(target)], {
+        home,
+      })
+
+      expect(status).toBe(0)
+      expect(existsSync(target)).toBe(false)
+    })
+
     test('are refused to the file a link leads to', () => {
       const target = join(home, 'project', 'dotfile')
       writeFileSync(target, settings())
@@ -360,6 +374,106 @@ describe('CLI', () => {
         expect(readFileSync(byDefault, 'utf-8')).toBe(settings())
       }
     })
+  })
+
+  // Where the default settings file is absent, bubblewrap makes an empty one
+  // to mount on, for as long as the command runs.
+  describe.skipIf(isWindows)('beside a command that may write the home', () => {
+    let home: string
+    let named: string
+    let byDefault: string
+
+    beforeEach(() => {
+      home = realpathSync(mkdtempSync(join(tmpdir(), 'srt-cli-home-')))
+      named = join(home, 'srt.json')
+      byDefault = join(home, '.srt-settings.json')
+      mkdirSync(join(home, 'project'))
+      writeFileSync(
+        named,
+        JSON.stringify({
+          network: { allowedDomains: [], deniedDomains: [] },
+          filesystem: { denyRead: [], allowWrite: [home], denyWrite: [] },
+        }),
+      )
+    })
+    afterEach(() => rmSync(home, { recursive: true, force: true }))
+
+    /** A command under srt that runs until `done` is in the home directory. */
+    async function start() {
+      const child = spawn(
+        'bun',
+        [
+          ...['run', getCliPath(), '--settings', named, '-c'],
+          `echo BOOTED; until [ -e ${home}/done ]; do sleep 0.05; done; echo x > ${home}/ended`,
+        ],
+        { env: { ...process.env, HOME: home } },
+      )
+      const exited = new Promise(resolve =>
+        child.on('exit', (status, signal) => resolve(status ?? signal)),
+      )
+      await new Promise(resolve => child.stdout.once('data', resolve))
+      return { child, exited }
+    }
+
+    test('starts without --settings, also after one that was killed', async () => {
+      const ran = () => {
+        const { status, stdout } = runCli(['-c', 'echo RAN'], { home })
+        return { status, stdout }
+      }
+      const { child, exited } = await start()
+      try {
+        expect(ran()).toEqual({ status: 0, stdout: 'RAN\n' })
+        expect(existsSync(byDefault)).toBe(isLinux)
+
+        child.kill('SIGKILL')
+        expect(await exited).toBe('SIGKILL')
+        expect(existsSync(byDefault)).toBe(isLinux)
+        expect(ran()).toEqual({ status: 0, stdout: 'RAN\n' })
+      } finally {
+        writeFileSync(join(home, 'done'), '')
+      }
+      // What was killed is srt. The command it left ends by itself.
+      while (!existsSync(join(home, 'ended'))) await Bun.sleep(20)
+    })
+
+    test('refuses an empty file that is not one bubblewrap makes', () => {
+      for (const [args, mode] of [
+        [[], 0o644],
+        [[], 0o400],
+        [['--settings', byDefault], 0o444],
+      ] as const) {
+        writeFileSync(byDefault, '', { mode })
+        chmodSync(byDefault, mode)
+
+        const { status, stdout, stderr } = runCli(
+          [...args, '-c', 'echo should-not-run'],
+          { home },
+        )
+
+        expect({ mode, status, stdout }).toEqual({
+          mode,
+          status: 1,
+          stdout: '',
+        })
+        expect(stderr).toContain('is empty')
+        rmSync(byDefault)
+      }
+    })
+
+    test.each(['SIGHUP', 'SIGTERM'] as const)(
+      'leaves nothing behind on %s, and ends the command',
+      async signal => {
+        const { child, exited } = await start()
+
+        child.kill(signal)
+
+        expect(await exited).toBe(0)
+        expect(existsSync(byDefault)).toBe(false)
+        writeFileSync(join(home, 'done'), '')
+        await Bun.sleep(300)
+        expect(existsSync(join(home, 'ended'))).toBe(false)
+      },
+    )
   })
 
   describe('debug output', () => {
@@ -395,13 +509,14 @@ describe('CLI', () => {
   })
 
   describe.if(isLinux)('an interrupt before the command has started', () => {
-    for (const [when, lastLine] of [
+    for (const [when, lastLine, signal] of [
       // The library's handlers are in place, and there is more to wait for.
-      ['the sandbox is being initialized', 'Starting HTTP bridge'],
+      ['the sandbox is being initialized', 'Starting HTTP bridge', 'SIGINT'],
       // The last thing the CLI says before it wraps the command.
-      ['the command is being wrapped', 'Original command'],
+      ['the command is being wrapped', 'Original command', 'SIGINT'],
+      ['the command is being wrapped', 'Original command', 'SIGHUP'],
     ] as const) {
-      test(`stops the run while ${when}, and the command is not run`, async () => {
+      test(`stops the run on ${signal} while ${when}, and the command is not run`, async () => {
         // Enough directories for the walk of the pattern to outlast the signal.
         const root = mkdtempSync(join(tmpdir(), 'cli-interrupt-'))
         try {
@@ -437,13 +552,13 @@ describe('CLI', () => {
             stderr += String(chunk)
             if (!signalled && stderr.includes(lastLine)) {
               signalled = true
-              child.kill('SIGINT')
+              child.kill(signal)
             }
           })
           const status = await new Promise(resolve => child.on('exit', resolve))
 
           expect(signalled).toBe(true)
-          expect(stderr).toContain('interrupted by SIGINT')
+          expect(stderr).toContain(`interrupted by ${signal}`)
           expect(stdout).not.toContain('RAN')
           expect(status).toBe(1)
         } finally {
