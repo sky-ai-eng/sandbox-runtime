@@ -39,8 +39,36 @@ describe('isValidAllowedDomainEntry', () => {
       '*.0.0.1',
       '*.*.evil.com',
       'xn--a.evil.com',
+      // The URL parser reads another host than the one written.
+      'evil.com\nother.com',
+      'evil%2Ecom',
+      '[evil.com%x]',
+      '443',
     ]) {
       expect([entry, isValidAllowedDomainEntry(entry)]).toEqual([entry, false])
+    }
+  })
+
+  test('a wildcard for a whole top-level domain is refused in any spelling', () => {
+    for (const entry of [
+      '*.com',
+      '*.com.',
+      '*.com.\n',
+      '*.com.\t',
+      '*.com.\u00ad',
+      '\uff0a.com',
+      '%2A.com',
+    ]) {
+      expect([entry, isValidAllowedDomainEntry(entry)]).toEqual([entry, false])
+    }
+  })
+
+  test('a wildcard for a right-to-left domain is accepted, and matches', () => {
+    // Bun's URL parser refuses a `*` label beside a right-to-left one.
+    for (const entry of ['*.xn--4db2cf.co.il', '*.אתר.co.il']) {
+      expect(isValidAllowedDomainEntry(entry)).toBe(true)
+      expect(matchesDomainPattern('www.xn--4db2cf.co.il', entry)).toBe(true)
+      expect(matchesDomainPattern('xn--4db2cf.co.il', entry)).toBe(false)
     }
   })
 
@@ -48,7 +76,8 @@ describe('isValidAllowedDomainEntry', () => {
     const text = fc.oneof(
       fc.string({ maxLength: 8 }),
       fc.string({ unit: 'binary', maxLength: 4 }),
-      fc.constantFrom('evil', 'xn--a', 'bücher', '0x7f', '1', '*', 'ａ', ''),
+      fc.constantFrom('evil', 'xn--a', 'bücher', 'אתר', '0x7f', '1', 'ａ', ''),
+      fc.constantFrom('*', '\uff0a', '%2A', '\u00ad', '\t'),
     )
     fc.assert(
       fc.property(
@@ -59,10 +88,14 @@ describe('isValidAllowedDomainEntry', () => {
           const entry = wildcard + labels.join('.') + suffix
           fc.pre(isValidAllowedDomainEntry(entry))
           const { hostPattern, port = 443 } = splitDomainPatternPort(entry)
-          const host = canonicalizeHost(hostPattern)!.replace(/^\*/, 'any')
+          const host = canonicalizeHost(hostPattern.replace(/^\*/, 'any'))!
           expect(isValidHost(host)).toBe(true)
           expect(canonicalizeHost(host)).toBe(host)
           expect(matchesDomainPatternWithPort(host, port, entry)).toBe(true)
+          // Never a whole top-level domain: no label here is `other`.
+          expect(
+            matchesDomainPattern(`other.${host.split('.').pop()}`, entry),
+          ).toBe(false)
         },
       ),
       { numRuns: 1000 },

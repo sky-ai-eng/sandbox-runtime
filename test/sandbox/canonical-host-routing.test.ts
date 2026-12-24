@@ -20,6 +20,7 @@ import { createHttpProxyServer } from '../../src/sandbox/http-proxy.js'
 import { createMitmCA, disposeMitmCA } from '../../src/sandbox/mitm-ca.js'
 import { resolveParentProxy } from '../../src/sandbox/parent-proxy.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
+import type { SandboxAskCallback } from '../../src/sandbox/sandbox-schemas.js'
 import { createSocksProxyServer } from '../../src/sandbox/socks-proxy.js'
 import { isWindows } from '../helpers/platform.js'
 
@@ -317,10 +318,16 @@ const ipv4Spelling = (bytes: number[]): fc.Arbitrary<string> =>
 const deniedHost: fc.Arbitrary<{ entry: string; request: string }> = fc.oneof(
   fc
     .tuple(
-      fc.array(fc.constantFrom('evil', 'a-b', '0x7f', '127', 'bücher'), {
-        minLength: 2,
-        maxLength: 4,
-      }),
+      fc.oneof(
+        ...[
+          ['evil', 'a-b', '0x7f', '127', 'bücher'],
+          // Bun's URL parser refuses a label that starts with a digit beside
+          // a right-to-left one, in the entry and in the request.
+          ['evil', 'a-b', 'bücher', 'אתר'],
+        ].map(labels =>
+          fc.array(fc.constantFrom(...labels), { minLength: 2, maxLength: 4 }),
+        ),
+      ),
       fc.boolean(),
     )
     .chain(([labels, wildcard]) => {
@@ -331,7 +338,11 @@ const deniedHost: fc.Arbitrary<{ entry: string; request: string }> = fc.oneof(
           ? nameSpelling(parent).map(p => `*.${p}`)
           : nameSpelling(name),
         request: fc.mixedCase(
-          fc.constant(name.replace(/bücher/g, 'xn--bcher-kva')),
+          fc.constant(
+            name
+              .replace(/bücher/g, 'xn--bcher-kva')
+              .replace(/אתר/g, 'xn--4db2cf'),
+          ),
         ),
       })
     }),
@@ -749,8 +760,9 @@ describe.if(!isWindows)(
       mitmDomains: string[]
       mitmSocketPath?: string
       viaParent?: boolean
+      ask?: SandboxAskCallback
     }): Promise<{ port: number; token: string }> {
-      await SandboxManager.initialize({
+      const config = {
         network: {
           allowedDomains: network.allowedDomains,
           deniedDomains: network.deniedDomains ?? [],
@@ -768,7 +780,8 @@ describe.if(!isWindows)(
             : {}),
         },
         filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
-      })
+      }
+      await SandboxManager.initialize(config, network.ask)
       return {
         port: SandboxManager.getProxyPort()!,
         token: SandboxManager.getProxyAuthToken()!,
@@ -1018,6 +1031,35 @@ describe.if(!isWindows)(
         )
       }
       expect(mitm.connects).toEqual([])
+    })
+
+    it('the ask callback is asked about the host that is dialed, not its spelling', async () => {
+      const asked: string[] = []
+      const { port, token } = await start({
+        allowedDomains: [],
+        mitmDomains: ['*'],
+        ask: ({ host }) => {
+          asked.push(host)
+          return Promise.resolve(host === 'ok.invalid')
+        },
+      })
+      for (const [target, status] of [
+        ['OK.invalid.', 200],
+        ['EVIL.invalid.', 403],
+        ['127.1', 403],
+        ['[2001:DB8:0::1]', 403],
+      ] as const) {
+        expect(await rawConnect(port, `${target}:443`, token)).toMatch(
+          new RegExp(`^HTTP/1\\.1 ${status} `),
+        )
+      }
+      expect(asked).toEqual([
+        'ok.invalid',
+        'evil.invalid',
+        '127.0.0.1',
+        '2001:db8::1',
+      ])
+      expect(mitm.connects).toEqual(['ok.invalid:443'])
     })
 
     it('a MITM domain is routed to the MITM socket however the config spells it', async () => {

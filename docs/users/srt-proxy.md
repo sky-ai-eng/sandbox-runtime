@@ -149,7 +149,8 @@ requests to:
 
 List entries are lower-case DNS names, `*.` wildcards of two labels or more, or
 IP literals, each with an optional `:port`. A CONNECT to a host outside the
-lists, or on the denied list, is refused with 403 without asking the decider.
+lists, or on the denied list, is refused with 403 without asking the decider. A
+denied entry no host can match (`xn--a.example.com`) fails the start.
 The hello carries nothing else.
 
 ### Requests and verdicts

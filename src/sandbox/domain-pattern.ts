@@ -13,8 +13,32 @@ import { canonicalizeHost, isValidHost, stripBrackets } from './parent-proxy.js'
 
 /** Drop an IPv6 zone id from an IP-literal entry; matching ignores zones. */
 function dropZone(host: string): string {
-  const pct = host.indexOf('%')
-  return pct === -1 ? host : host.slice(0, pct)
+  return isIP(host) === 6 ? host.split('%')[0]! : host
+}
+
+/** Answers of {@link canonicalPattern}: each request asks for every entry's. */
+const canonicalPatterns = new Map<string, string | undefined>()
+
+/**
+ * A pattern without its port in the form {@link canonicalizeHost} gives a
+ * host, after its `*.` if it has one. Undefined when no host can match it.
+ */
+function canonicalPattern(pattern: string): string | undefined {
+  if (!canonicalPatterns.has(pattern)) {
+    if (canonicalPatterns.size >= 10_000) canonicalPatterns.clear()
+    // The base goes to the URL parser alone: Bun's refuses a `*` label beside
+    // a right-to-left one.
+    const star = pattern.startsWith('*.') ? '*.' : ''
+    const host = canonicalizeHost(pattern.slice(star.length))
+    canonicalPatterns.set(
+      pattern,
+      // An address has no subdomains (`*.0.0.1`).
+      host === undefined || !isValidHost(host) || (star && isIP(host))
+        ? undefined
+        : star + host,
+    )
+  }
+  return canonicalPatterns.get(pattern)
 }
 
 /**
@@ -83,8 +107,8 @@ function parsePortSuffix(suffix: string): number | undefined {
 export function isValidDomainPattern(val: string): boolean {
   // An entry no request's host can equal (`evil.com,other.com`, a stray space)
   // would be a rule that never matches.
-  const host = canonicalizeHost(val)?.replace(/^\*\./, '')
-  if (host === undefined || !isValidHost(host)) return false
+  const host = canonicalPattern(val)?.replace(/^\*\./, '')
+  if (host === undefined) return false
 
   // A bare IPv6 literal as produced by splitDomainPatternPort for a
   // bracketed entry (`[::1]`, `[2001:db8::1]:443` -> `::1`, `2001:db8::1`).
@@ -100,30 +124,10 @@ export function isValidDomainPattern(val: string): boolean {
   // Allow localhost
   if (val === 'localhost') return true
 
-  // Allow wildcard domains like *.example.com
-  if (val.startsWith('*.')) {
-    const domain = val.slice(2)
-    // After the *. there must be a valid domain with at least one more dot
-    // e.g., *.example.com is valid, *.com is not (too broad)
-    if (
-      !domain.includes('.') ||
-      domain.startsWith('.') ||
-      domain.endsWith('.')
-    ) {
-      return false
-    }
-    // Count dots - must have at least 2 parts after the wildcard (e.g., example.com)
-    const parts = domain.split('.')
-    return parts.length >= 2 && parts.every(p => p.length > 0)
-  }
-
-  // Reject any other use of wildcards (e.g., *, *., etc.)
-  if (val.includes('*')) {
-    return false
-  }
-
-  // Regular domains must have at least one dot and only valid characters
-  return val.includes('.') && !val.startsWith('.') && !val.endsWith('.')
+  // The host needs a dot of its own: `*.com` is too broad, in any spelling
+  // (`*.com.`). A name needs one as written too, so that `443` is not taken
+  // for the address 0.0.1.187.
+  return host.includes('.') && val.includes('.') && !val.endsWith('.')
 }
 
 export const DOMAIN_PATTERN_MESSAGE =
@@ -157,6 +161,26 @@ export function isValidAllowedDomainEntry(val: string): boolean {
 export const ALLOWED_DOMAIN_ENTRY_MESSAGE =
   DOMAIN_PATTERN_MESSAGE +
   ' An optional ":port" suffix (1-65535) restricts the entry to that port.'
+
+/**
+ * Refuse a deny list with an entry no host can match, for the lists that
+ * reach the proxy without the config schema.
+ *
+ * THREAT: such an entry (`evil.com,other.com`) denies nothing, and the hosts
+ * it was written for stay reachable.
+ */
+export function assertDeniedDomainsMatch(
+  entries: readonly string[] = [],
+): void {
+  for (const entry of entries) {
+    const pattern = stripDomainPatternPort(entry)
+    if (pattern !== '*' && canonicalPattern(pattern) === undefined) {
+      throw new Error(
+        `Invalid deniedDomains entry ${JSON.stringify(entry)}: no host can match it, so it would deny nothing.`,
+      )
+    }
+  }
+}
 
 /**
  * The IP-literal entries of an allow/deny list as `{ range, port? }` rules
@@ -202,7 +226,7 @@ export function matchesDomainPattern(
 ): boolean {
   const h = hostname.toLowerCase()
   if (pattern === '*') return true
-  const p = canonicalizeHost(pattern)
+  const p = canonicalPattern(pattern)
   if (p?.startsWith('*.')) {
     if (isIP(stripBrackets(h))) return false
     return h.endsWith(p.slice(1))
@@ -246,7 +270,7 @@ export function isInjectHostCoveredByAllowedDomains(
   injectHost: string,
   allowedDomains: readonly string[],
 ): boolean {
-  const host = canonicalizeHost(injectHost)
+  const host = canonicalPattern(injectHost)
   if (host === undefined) return false
   // `*.api.github.com` ends in `.github.com` as each host it stands for does,
   // so one comparison serves an exact `injectHost` and a wildcard.

@@ -533,16 +533,15 @@ export function isValidHost(h: string): boolean {
  *   - non-ASCII names (`bücher.example` → `xn--bcher-kva.example`)
  *   - one trailing dot, case, brackets
  *
- * Configured patterns go through it as well; a leading `*.` is kept.
- *
  * Returns undefined if the input is not a valid URL host, or has an empty
  * label (`example.com..`).
  */
 export function canonicalizeHost(h: string): string | undefined {
   const bare = stripBrackets(h)
   const isIPv6 = isIP(bare) === 6
-  // Each of these ends a URL's host, and the parser would drop the rest.
-  if (!isIPv6 && /[/\\?#@:]/.test(bare)) return undefined
+  // The parser reads another host than the one written: it ends the host at a
+  // delimiter, decodes `%2A`, and drops a line break.
+  if (!isIPv6 && /[/\\?#@:%\s]/.test(bare)) return undefined
   try {
     // WHATWG URL rejects zone IDs and most garbage; it normalizes inet_aton
     // forms and IPv6 compression. It does NOT strip trailing dots or IPv6
