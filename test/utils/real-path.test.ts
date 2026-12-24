@@ -257,6 +257,14 @@ describe.if(!isWindows)('realPathOf', () => {
     expect(wayTo(at(to))).toMatchObject({ real: at(real), rest })
   })
 
+  it('tells of each link on the way, and of each directory a `..` leaves', () => {
+    fs.mkdirSync(at('left'))
+    fs.symlinkSync('left/../plain', at('by-way-of-left'))
+    const turns: string[] = []
+    wayTo(at('by-way-of-left/not-there'), turn => turns.push(turn))
+    expect(turns).toEqual([at('by-way-of-left'), at('left')])
+  })
+
   // root searches a directory of any mode.
   it.if(process.getuid?.() !== 0).each([
     ['shut\\/in/deep', ['in', 'deep']],

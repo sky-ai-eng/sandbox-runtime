@@ -98,11 +98,11 @@ function changeable(name: string, root: string): boolean {
   }
 }
 
-/** Every name the kernel goes through to `program`: each link on the way, and
- * the real path. */
+/** Every name the kernel goes through to `program`: each link on the way, each
+ * directory that a link's target leaves by `..`, and the real path. */
 export function namesOnTheWay(program: string): string[] {
   const names: string[] = []
-  wayTo(resolve(program), link => names.push(link))
+  wayTo(resolve(program), at => names.push(at || '/'))
   names.push(realPathOf(program))
   return names
 }

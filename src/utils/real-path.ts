@@ -56,11 +56,14 @@ export function realPathOf(p: string): string {
  * as far as it leads, '' being the root. `rest` is what it has not come to:
  * nothing, or first the name that is not there, or that `real` lets nobody
  * look for (EACCES), with what the kernel said of it. Whatever else stops the
- * way is thrown. `onLink` is told where each link is. POSIX only.
+ * way is thrown. POSIX only.
+ *
+ * `onTurn` is told of each place where the way turns: a link, before it is
+ * followed, and what a `..` leaves, which stops the way if it is a file.
  */
 export function wayTo(
   folded: string,
-  onLink?: (link: string) => void,
+  onTurn?: (at: string) => void,
 ): {
   real: string
   rest: string[]
@@ -71,6 +74,7 @@ export function wayTo(
   const rest = folded.split('/')
   for (let name = rest.shift(); name !== undefined; name = rest.shift()) {
     if (name === '' || name === '.' || name === '..') {
+      if (name === '..') onTurn?.(real)
       // Only a directory that can be searched has them: ENOTDIR, EACCES.
       try {
         fs.lstatSync(`${real}/.`)
@@ -98,7 +102,6 @@ export function wayTo(
       real = next
       continue
     }
-    onLink?.(next)
     if (++links > MAX_LINKS) {
       throw Object.assign(
         new Error(
@@ -107,6 +110,7 @@ export function wayTo(
         { code: 'ELOOP', syscall: 'realpath', path: folded },
       )
     }
+    onTurn?.(next)
     const target = textOf(fs.readlinkSync, next)
     if (target.startsWith('/')) real = ''
     rest.unshift(...target.split('/'))
