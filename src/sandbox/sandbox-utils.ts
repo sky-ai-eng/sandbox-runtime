@@ -1361,21 +1361,12 @@ export function generateProxyEnvVars(
     return envVars
   }
 
-  // Always set NO_PROXY to exclude localhost and private networks from
-  // proxying. *.local is intentionally absent: under network restriction the
-  // child has no usable resolver/routes (bwrap --unshare-net on Linux,
-  // loopback-only under seatbelt), so a NO_PROXY match makes the client try
-  // direct getaddrinfo() and fail. Routing .local hostnames through the proxy
-  // lets the parent resolve them (e.g. Kubernetes *.svc.cluster.local).
-  const noProxyAddresses = [
-    'localhost',
-    '127.0.0.1',
-    '::1',
-    '169.254.0.0/16', // Link-local
-    '10.0.0.0/8', // Private network
-    '172.16.0.0/12', // Private network
-    '192.168.0.0/16', // Private network
-  ].join(',')
+  // Loopback is all the child can reach directly (bwrap --unshare-net on
+  // Linux, seatbelt on macOS), so only it belongs in NO_PROXY. A client dials
+  // whatever else the list names itself, and fails: *.local names, which the
+  // parent resolves (e.g. Kubernetes *.svc.cluster.local), and private
+  // addresses, which allowedDomains may list.
+  const noProxyAddresses = 'localhost,127.0.0.1,::1'
   envVars.push(`NO_PROXY=${noProxyAddresses}`)
   envVars.push(`no_proxy=${noProxyAddresses}`)
 
@@ -1386,10 +1377,18 @@ export function generateProxyEnvVars(
     envVars.push(`http_proxy=http://${auth}localhost:${httpProxyPort}`)
     envVars.push(`https_proxy=http://${auth}localhost:${httpProxyPort}`)
     if (proxyAuthToken) {
-      // Pre-send Basic so git never gets a 407 and never invokes a
-      // credential helper for the proxy URL (Windows GCM intercepts the
-      // challenge and the URL-embedded password doesn't survive it).
-      envVars.push(`GIT_CONFIG_PARAMETERS='http.proxyAuthMethod=basic'`)
+      // Pre-send Basic so git never gets a 407 and never asks a credential
+      // helper about the proxy URL (Windows GCM intercepts the challenge and
+      // the URL-embedded password doesn't survive it).
+      //
+      // After a request succeeds, git also has every helper store the
+      // credential it used for the proxy. An empty helper clears the list,
+      // here for the proxy's URL alone, spelled as in the variables above.
+      // A helper added with `git -c` comes later in the list and still runs.
+      envVars.push(
+        `GIT_CONFIG_PARAMETERS='http.proxyAuthMethod=basic' ` +
+          `'credential.http://localhost:${httpProxyPort}.helper='`,
+      )
     }
   }
 
@@ -1479,10 +1478,15 @@ export function generateProxyEnvVars(
     envVars.push(`FTP_PROXY=socks5h://${auth}localhost:${socksProxyPort}`)
     envVars.push(`ftp_proxy=socks5h://${auth}localhost:${socksProxyPort}`)
 
-    // rsync proxy support — RSYNC_PROXY is host:port only, no userinfo. With
-    // proxy auth on, rsync via this var fails at the CONNECT (407); use SSH
-    // transport or wrap with proxychains instead.
-    envVars.push(`RSYNC_PROXY=localhost:${socksProxyPort}`)
+    // rsync sends an HTTP CONNECT, so with a token it goes to the HTTP proxy,
+    // whose token it is: an external SOCKS proxy would understand neither.
+    // rsync decodes nothing and splits at the last `@` and the first `:`,
+    // which neither the raw username nor the token holds.
+    envVars.push(
+      proxyAuthToken && httpProxyPort
+        ? `RSYNC_PROXY=${userRaw}:${proxyAuthToken}@localhost:${httpProxyPort}`
+        : `RSYNC_PROXY=localhost:${socksProxyPort}`,
+    )
 
     // Database tools NOTE: Most database clients don't have built-in proxy support
     // You typically need to use SSH tunneling or a SOCKS wrapper like tsocks/proxychains
