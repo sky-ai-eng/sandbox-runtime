@@ -30,6 +30,7 @@ import {
   nameLocation,
   getDangerousFiles,
   getDangerousDirectories,
+  ripgrepConfigDenyPaths,
   scanMandatoryDenyPathsSync,
   MACOS_DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   type MandatoryDenyScan,
@@ -138,6 +139,7 @@ export interface MacOSSandboxParams {
  * cannot be made a repository, or given an IDE's or Claude's directory, by a
  * command. What is protected below the working directory is what exists
  * there when the command is wrapped; see {@link foundMandatoryDenies}.
+ * ripgrep's config file is denied too, wherever it is.
  *
  * Each is a literal entry: the cwd is a name on disk that may contain `[`,
  * `*` or `?`.
@@ -157,6 +159,7 @@ export function macGetMandatoryDenyEntries(
     literal('.git/hooks'),
     // Git config - conditionally blocked based on allowGitConfig setting
     ...(allowGitConfig ? [] : [literal('.git/config')]),
+    ...ripgrepConfigDenyPaths().map(toLiteralPathEntry),
   ]
 }
 
