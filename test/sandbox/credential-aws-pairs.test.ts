@@ -12,7 +12,10 @@ import {
   UNSIGNED_PAYLOAD,
 } from '../../src/sandbox/aws-sigv4.js'
 import { buildMaskedEnvVars } from '../../src/sandbox/credential-mask-env.js'
-import { SentinelRegistry } from '../../src/sandbox/credential-sentinel.js'
+import {
+  hostsNow,
+  SentinelRegistry,
+} from '../../src/sandbox/credential-sentinel.js'
 import { SandboxRuntimeConfigSchema } from '../../src/sandbox/sandbox-config.js'
 import type { CredentialEnvVarConfig } from '../../src/sandbox/sandbox-config.js'
 
@@ -76,8 +79,8 @@ describe('registerAwsPairs', () => {
       realAccessKeyId: REAL_AKID,
       realSecretAccessKey: REAL_SECRET,
       realSessionToken: REAL_TOKEN,
-      injectHosts: ['s3.amazonaws.com'],
     })
+    expect(hostsNow(pair!.injectHosts)).toEqual(['s3.amazonaws.com'])
   })
 
   test('session token is optional', () => {
@@ -103,9 +106,8 @@ describe('registerAwsPairs', () => {
       ],
       { AWS_ACCESS_KEY_ID: REAL_AKID, AWS_SECRET_ACCESS_KEY: REAL_SECRET },
     )
-    expect(pairs.lookup(setEnvVars['AWS_ACCESS_KEY_ID']!)?.injectHosts).toEqual(
-      ['sts.amazonaws.com'],
-    )
+    const pair = pairs.lookup(setEnvVars['AWS_ACCESS_KEY_ID']!)
+    expect(hostsNow(pair!.injectHosts)).toEqual(['sts.amazonaws.com'])
   })
 
   test('no pair without both members masked and set', () => {
@@ -482,6 +484,18 @@ describe('createSigv4Planner', () => {
           expect(decision.reason).toContain(kind)
           expect(decision.reason).toContain(`credentials.sigv4.${kind}`)
         }
+      }
+    })
+
+    test('another key id in Authorization does not hide a presigned query', () => {
+      const { pairs, fakeAkid } = plannerFixture()
+      const plan = createSigv4Planner(pairs, undefined, eq)
+      const { method, target } = shapes(fakeAkid).presigned
+      const { headers } = fakeSignedHeaders('AKIDUNRELATEDEXAMPLE')
+      const decision = plan(method, target, headers, 's3.amazonaws.com')
+      expect(decision?.action).toBe('deny')
+      if (decision?.action === 'deny') {
+        expect(decision.reason).toContain('credentials.sigv4.presigned')
       }
     })
 
