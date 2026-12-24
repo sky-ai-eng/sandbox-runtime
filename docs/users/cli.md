@@ -13,6 +13,14 @@ srt --debug curl https://example.com
 srt --settings /path/to/srt-settings.json npm install
 ```
 
+`srt`'s own options go before the command. Everything from the command's name on is passed to the command, so `srt git --version` prints git's version.
+
+## Exit status
+
+`srt` exits with the command's status. When a signal ends the command, the status is 128 plus the signal's number, as in a shell: 130 for `SIGINT`, 137 for `SIGKILL`, and 143 for `SIGTERM`.
+
+`srt` exits 1 when it does not run the command, or stops it because the [control channel](#the-descriptor) failed.
+
 ## The settings file
 
 `srt` reads its configuration from `~/.srt-settings.json`, or from the file named with `--settings`. [Configuration](configuration.md) describes the format.

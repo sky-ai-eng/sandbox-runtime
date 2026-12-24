@@ -11,6 +11,7 @@ import * as readline from 'readline'
 import * as fs from 'fs'
 import * as net from 'net'
 import * as path from 'path'
+import { Writable } from 'stream'
 import { finished } from 'stream/promises'
 import * as os from 'os'
 
@@ -171,6 +172,40 @@ function sandboxedStdio(
   // cannot be re-opened through /proc/self/fd at all (ENXIO).
   stdio.push(fs.openSync('/dev/null', 'r'))
   return stdio
+}
+
+/**
+ * Keep srt's process from making the command's stdout and stderr
+ * non-blocking, which loses output: a write to a full pipe then fails with
+ * EAGAIN instead of waiting for the reader.
+ *
+ * srt and the command share the open file descriptions behind fds 1 and 2,
+ * and O_NONBLOCK is set on the description. The runtime sets it when it opens
+ * process.stdout or process.stderr over a pipe or a socket, on first use,
+ * and any stream.pipe() in the proxies uses both.
+ *
+ * Has to run before the command is spawned and before anything is piped.
+ */
+function keepStdioBlocking(): void {
+  if (!process.versions.bun) {
+    // libuv makes an inherited standard stream blocking again when it spawns
+    // the command, so it is enough that none is opened later than that.
+    void process.stdout
+    void process.stderr
+    return
+  }
+  // Bun 1.4.2 does not. Its console writes to the descriptors directly, so
+  // streams that open nothing can stand in for its own. Assigned, because
+  // Object.defineProperty() opens the stream it replaces.
+  const writerOver = (fd: 1 | 2): Writable =>
+    new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        fs.writeFileSync(fd, chunk)
+        done()
+      },
+    })
+  process.stdout = writerOver(1) as typeof process.stdout
+  process.stderr = writerOver(2) as typeof process.stderr
 }
 
 async function main(): Promise<void> {
@@ -355,7 +390,8 @@ async function main(): Promise<void> {
         'protocol; give srt a dedicated read-only end — see docs/users/cli.md)',
       parseControlFd,
     )
-    .allowUnknownOption()
+    // Everything from the command's name on is the command's.
+    .passThroughOptions()
     .action(
       async (
         commandArgs: string[],
@@ -372,6 +408,12 @@ async function main(): Promise<void> {
           // package and other tools) — keep this in sync with utils/debug.ts.
           if (options.debug) {
             process.env.SRT_DEBUG = 'true'
+          }
+
+          // Windows has no such flag, and the MXC path below writes the
+          // command's output through these streams.
+          if (process.platform !== 'win32') {
+            keepStdioBlocking()
           }
 
           // Load config from file
@@ -567,7 +609,7 @@ async function main(): Promise<void> {
 
           // Determine command string based on mode
           let command: string
-          if (options.c) {
+          if (options.c !== undefined) {
             // -c mode: use command string directly, no escaping
             command = options.c
             logForDebugging(`Command string mode (-c): ${command}`)
@@ -609,12 +651,10 @@ async function main(): Promise<void> {
             }
 
             if (signal) {
-              if (signal === 'SIGINT' || signal === 'SIGTERM') {
-                process.exit(0)
-              } else {
+              if (signal !== 'SIGINT' && signal !== 'SIGTERM') {
                 console.error(`Process killed by signal: ${signal}`)
-                process.exit(1)
               }
+              process.exit(128 + os.constants.signals[signal])
             }
             process.exit(code ?? 0)
           }
