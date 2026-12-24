@@ -251,7 +251,10 @@ jobs:
         if: matrix.os != 'windows'
         uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
-          distribution: temurin
+          # The arm64 images carry no JDK that setup-java finds, so those jobs
+          # download one, and Temurin's download API has answered 403 to all
+          # of them for a while at a time.
+          distribution: ${{ matrix.arch == 'arm64' && 'corretto' || 'temurin' }}
           java-version: '21'
           # Its javac pattern stays on for the whole job and takes every
           # `file:line: warning:` for its own, autotools' included, which the
