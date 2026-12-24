@@ -6,9 +6,12 @@ import {
   type ChildProcess,
 } from 'child_process'
 import * as fs from 'fs'
+import { createServer } from 'http'
+import type { AddressInfo } from 'net'
 import * as os from 'os'
 import * as path from 'path'
 import { type Writable } from 'stream'
+import { captured } from './helpers/captured.js'
 import { isLinux, isWindows } from './helpers/platform.js'
 
 // Get the path to the built CLI
@@ -285,6 +288,84 @@ describe.skipIf(isWindows)('--control-fd', () => {
     expect(allStderr).toContain('Config updated from control fd')
     expect(allStderr).toContain('updated-domain.com')
   })
+
+  it.if(isLinux)(
+    'should keep the credentials the command started with',
+    async () => {
+      const sent = captured<string>()
+      const upstream = createServer((req, res) => {
+        sent.value = req.headers['x-token'] as string
+        res.end('ok')
+      })
+      await new Promise<void>(r => upstream.listen(0, '127.0.0.1', r))
+      const { port } = upstream.address() as AddressInfo
+      const config = (allowedDomains: string[], credentials?: object) =>
+        JSON.stringify({
+          network: { allowedDomains, deniedDomains: [] },
+          filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+          credentials,
+        })
+      const settings = path.join(tmpDir, 'settings.json')
+      const credentials = {
+        envVars: [{ name: 'SRT_TEST_FD_TOKEN', mode: 'mask' }],
+        allowPlaintextInject: true,
+      }
+      fs.writeFileSync(settings, config(['localhost'], credentials))
+      const script = writeScript(
+        `echo READY >&2; while read -r host; do curl -sS --noproxy '' ` +
+          `--max-time 4 -H "X-Token: $SRT_TEST_FD_TOKEN" ` +
+          `"http://$host:${port}/" >&2; echo " DONE $host" >&2; done`,
+      )
+      const srt = spawnSrt(
+        ['--settings', settings, '--control-fd', '3', '--', script],
+        ['pipe', 'pipe', 'pipe', 'pipe'],
+        { ...process.env, SRT_DEBUG: 'true', SRT_TEST_FD_TOKEN: 'real-value' },
+      )
+      const request = async (host: string) => {
+        sent.clear()
+        srt.stderr.length = 0
+        srt.child.stdin!.write(host + '\n')
+        await waitForStderr(srt, ` DONE ${host}`)
+        return sent.value
+      }
+      const update = async (line: string) => {
+        srt.stderr.length = 0
+        ;(srt.child.stdio[3] as Writable).write(line + '\n')
+        await waitForStderr(srt, 'Sandbox configuration updated')
+      }
+      try {
+        await waitForStderr(srt, 'READY')
+        expect(await request('localhost')).toBe('real-value')
+
+        // A line with no credentials takes none away, and one that allows
+        // another host does not have the value sent there.
+        await update(config(['localhost', '127.0.0.1']))
+        expect(await request('localhost')).toBe('real-value')
+        expect(await request('127.0.0.1')).toStartWith('fake_value_')
+
+        // Nor does one that has credentials change what is injected where.
+        await update(
+          config(['localhost', '127.0.0.1'], {
+            envVars: [
+              {
+                name: 'SRT_TEST_FD_TOKEN',
+                mode: 'mask',
+                injectHosts: ['127.0.0.1'],
+              },
+            ],
+            allowPlaintextInject: true,
+          }),
+        )
+        expect(await request('localhost')).toBe('real-value')
+        expect(await request('127.0.0.1')).toStartWith('fake_value_')
+      } finally {
+        srt.child.stdin!.end()
+        await srt.exited
+        await new Promise<void>(r => upstream.close(() => r()))
+      }
+    },
+    20_000,
+  )
 
   it('should ignore invalid JSON on control fd and continue running', async () => {
     const testScript = writeScript('sleep 0.3\necho "COMPLETED"')

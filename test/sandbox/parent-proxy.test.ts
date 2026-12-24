@@ -422,4 +422,29 @@ describe('parent-proxy: canonicalizeHost', () => {
   test('returns undefined for garbage', () => {
     expect(canonicalizeHost('not a host')).toBeUndefined()
   })
+
+  test('returns undefined for an empty label', () => {
+    for (const h of [
+      'example.com..',
+      'example..com',
+      '.example.com',
+      '.',
+      '',
+    ]) {
+      expect(canonicalizeHost(h)).toBeUndefined()
+    }
+  })
+
+  test('returns undefined for text that a URL would not read as all host', () => {
+    for (const h of [
+      'a.com/x',
+      'a.com\\x',
+      'a.com?x',
+      'a.com#x',
+      'u@a.com',
+      'a.com:1',
+    ]) {
+      expect(canonicalizeHost(h)).toBeUndefined()
+    }
+  })
 })

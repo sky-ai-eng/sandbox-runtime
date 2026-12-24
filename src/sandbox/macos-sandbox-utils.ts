@@ -2113,7 +2113,8 @@ export function wrapCommandWithSandboxMacOS(
   //
   // Both are composed with any inherited JAVA_TOOL_OPTIONS unless that var
   // is on the credential-deny list, in which case the inherited value is
-  // dropped so the deny holds.
+  // dropped so the deny holds. A masked one is composed as masked, since
+  // this assignment comes after setEnvArgs and replaces it.
   const loopbackReachable =
     needsNetworkRestriction &&
     (allowLocalBinding ||
@@ -2124,7 +2125,7 @@ export function wrapCommandWithSandboxMacOS(
     agentJarPath: javaAgentJarPath,
     flags: loopbackReachable ? ['-Djava.net.preferIPv4Stack=true'] : [],
     unsetEnvVars,
-    inherited: process.env.JAVA_TOOL_OPTIONS,
+    inherited: setEnvVars?.JAVA_TOOL_OPTIONS ?? process.env.JAVA_TOOL_OPTIONS,
   })
   if (javaToolOptions !== undefined) {
     proxyEnvArgs.push(`JAVA_TOOL_OPTIONS=${javaToolOptions}`)

@@ -221,6 +221,22 @@ describe('the whole proxy: start-up order and decider limits', () => {
     }
   })
 
+  test('a denied entry no host can match fails the start', async () => {
+    const d = manualDecider()
+    const { proxy, whenStopped } = start(d, await freePort())
+    d.send({
+      t: 'hello',
+      proto: 1,
+      allowedDomains: ['*.example.test'],
+      deniedDomains: ['xn--a.example.test'],
+    })
+    const refusal = 'Invalid deniedDomains entry "xn--a.example.test"'
+    // eslint-disable-next-line @typescript-eslint/await-thenable
+    await expect(proxy.ready).rejects.toThrow(refusal)
+    expect(await whenStopped).toContain(refusal)
+    expect(proxy.listener.listening).toBe(false)
+  })
+
   test('body inspection past the held-body budget is refused 503 and dials nothing; the budget is released', async () => {
     const max = 2048
     withDeciderLimits({ maxBodyBytesHeld: 2 * max })

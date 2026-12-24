@@ -91,6 +91,24 @@ describe('proxy auth + network deny semantics', () => {
     expect((await proxyRequest(port, 'other.net')).statusCode).toBe(403)
   })
 
+  it('initialize() and updateConfig() refuse a deniedDomains entry no host can match', async () => {
+    const denying = (...deniedDomains: string[]): SandboxRuntimeConfig => ({
+      network: { allowedDomains: ['evil.com'], deniedDomains },
+      filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+    })
+    const typo = denying('evil.com,other.com')
+    const refusal = /Invalid deniedDomains entry "evil\.com,other\.com"/
+    // eslint-disable-next-line @typescript-eslint/await-thenable
+    await expect(SandboxManager.initialize(typo)).rejects.toThrow(refusal)
+
+    // Entries only the schema refuses still deny what they say.
+    await SandboxManager.initialize(denying('evil.com', '*.org', '*:22'))
+    const port = SandboxManager.getProxyPort()!
+    expect(() => SandboxManager.updateConfig(typo)).toThrow(refusal)
+    // The configuration before it stays in effect.
+    expect((await proxyRequest(port, 'evil.com')).statusCode).toBe(403)
+  })
+
   it("reports a deniedDomains entry's deniedDomainReasons text in the violation line", async () => {
     await SandboxManager.initialize({
       network: {
