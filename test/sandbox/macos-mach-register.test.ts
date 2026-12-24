@@ -170,17 +170,31 @@ describe.if(isMacOS)('names a command may register but not look up', () => {
 })
 
 describe.if(isMacOS)('the sysctls a macOS command can read', () => {
-  it('include whether the machine is a virtual one', () => {
-    const child = Bun.spawnSync([
+  const read = (name: string): string =>
+    Bun.spawnSync([
       'sh',
       '-c',
       wrapCommandWithSandboxMacOS({
-        command: `'${process.execPath}' '${HELPER}' sysctl kern.hv_vmm_present`,
+        command: `'${process.execPath}' '${HELPER}' sysctl ${name}`,
         needsNetworkRestriction: true,
         readConfig: undefined,
         writeConfig: undefined,
       }),
     ])
-    expect(child.stdout.toString().trim()).toBe('0')
+      .stdout.toString()
+      .trim()
+
+  it('include whether the machine is a virtual one', () => {
+    expect(read('kern.hv_vmm_present')).toBe('0')
   }, 20_000)
+
+  // Only Apple Silicon has these two.
+  it.if(process.arch === 'arm64')(
+    'include whether the processor has NEON, and not its neighbors',
+    () => {
+      expect(read('hw.optional.neon')).toBe('0')
+      expect(read('hw.optional.neon_hpfp')).toBe('-1')
+    },
+    20_000,
+  )
 })

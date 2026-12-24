@@ -1732,6 +1732,8 @@ function generateSandboxProfile({
     '  (sysctl-name "hw.memsize")',
     '  (sysctl-name "hw.ncpu")',
     '  (sysctl-name "hw.nperflevels")',
+    // Qt 6.2 to 6.8 ends at startup on Apple Silicon when the read is refused.
+    '  (sysctl-name "hw.optional.neon")',
     '  (sysctl-name "hw.packages")',
     '  (sysctl-name "hw.pagesize_compat")',
     '  (sysctl-name "hw.pagesize")',
@@ -1810,6 +1812,30 @@ function generateSandboxProfile({
   if (!needsNetworkRestriction) {
     profile.push('(allow network*)')
   } else {
+    // getaddrinfo asks this kernel control which local address each of its
+    // results would be reached from, and sorts them by the answer. The control
+    // sends nothing. When the connect is refused, a lookup still succeeds, but
+    // records a violation that names no destination.
+    profile.push('(allow network-outbound (control-name "com.apple.netsrc"))')
+
+    // The kernel checks sendfile(2) as network-outbound with no peer address,
+    // which no (remote ...) filter matches. It sends only on a connected
+    // socket, so the peer is one the other rules let through.
+    //
+    // THREAT: the rule also matches a connect() or sendto() whose address has
+    // a family that is not IP. On an IPv4 TCP socket the kernel then refuses
+    // the address itself. On an IPv6 or a datagram socket it does not: it
+    // connects to the IPv4 address in ::ffff:a.b.c.d with the family unset.
+    // Without either of the first two filters, a command could reach any IPv4
+    // host. So sendfile stays refused on an IPv6 socket.
+    profile.push(
+      '(allow network-outbound',
+      '  (require-all',
+      '    (socket-domain AF_INET)',
+      '    (socket-type SOCK_STREAM)',
+      '    (require-not (remote ip "*:*"))))',
+    )
+
     // Allow local binding if requested.
     //
     // bind/inbound use (local ip "*:*") instead of "localhost:*" because modern

@@ -10,6 +10,8 @@ None. `sandbox-exec` is part of macOS.
 
 The profile allows connections only to the localhost port where the proxies listen. `network.allowLocalBinding` also lets the command bind and accept on any local port, and connect to `localhost` on any port, without going through the proxy. `network.allowLocalPorts` opens connecting to the ports it lists, and nothing else.
 
+On those connections, `sendfile` works over an IPv4 socket. Over an IPv6 socket it fails with `Operation not permitted`. A server that listens on every address, as a Go program does on `:8080`, has an IPv6 socket even for its IPv4 clients, so have it listen on `127.0.0.1` instead.
+
 ## Paths
 
 The profile matches glob patterns itself, so a pattern covers files created after the command starts. See [Filesystem rules](../users/filesystem.md#macos).
