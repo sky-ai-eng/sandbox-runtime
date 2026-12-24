@@ -15,7 +15,7 @@ jobs:
   integration-tests:
     name: Tests (${{ matrix.os }} / ${{ matrix.arch }}${{ matrix.part && format(' / {0}', matrix.part) || '' }})
     runs-on: ${{ matrix.runner }}
-    # The slowest part takes about 5 minutes, and longer with no Rust cache.
+    # The slowest part takes about 6 minutes, and longer with no Rust cache.
     timeout-minutes: 30
 
     strategy:
@@ -39,11 +39,11 @@ jobs:
           # install and uninstall it themselves.
           - { os: windows, arch: x86-64, runner: windows-latest, part: rust-and-exec }
           - { os: windows, arch: x86-64, runner: windows-latest, part: smoke-and-mxc }
-          - { os: windows, arch: x86-64, runner: windows-latest, part: hooks }
+          - { os: windows, arch: x86-64, runner: windows-latest, part: smoke }
           - { os: windows, arch: x86-64, runner: windows-latest, part: ts }
           - { os: windows, arch: arm64, runner: windows-11-arm, part: rust-and-exec }
           - { os: windows, arch: arm64, runner: windows-11-arm, part: smoke-and-mxc }
-          - { os: windows, arch: arm64, runner: windows-11-arm, part: hooks }
+          - { os: windows, arch: arm64, runner: windows-11-arm, part: smoke }
           - { os: windows, arch: arm64, runner: windows-11-arm, part: ts }
 
     steps:
@@ -317,7 +317,7 @@ jobs:
         run: pwsh vendor/srt-win-src/ci/smoke-exec.ps1 vendor\srt-win-src\target\release\srt-win.exe
 
       - name: Smoke-test srt-win additive-ACE lifecycle (Windows)
-        if: matrix.part == 'smoke-and-mxc'
+        if: matrix.part == 'smoke'
         shell: pwsh
         run: pwsh vendor/srt-win-src/ci/smoke-aces.ps1 vendor\srt-win-src\target\release\srt-win.exe
 
@@ -338,14 +338,14 @@ jobs:
 
       # The child token and the kept write grants the library uses by default.
       - name: Smoke-test srt-win write-restricted token (Windows)
-        if: matrix.part == 'hooks'
+        if: matrix.part == 'smoke'
         shell: pwsh
         run: pwsh vendor/srt-win-src/ci/smoke-write-restricted.ps1 vendor\srt-win-src\target\release\srt-win.exe vendor\srt-win-src\target\test-hooks\release\srt-win.exe
 
       # On a made-up profile tree, never the runner's own: only the
       # test-hooks build can be pointed at one.
       - name: Smoke-test srt-win profile read grant (Windows)
-        if: matrix.part == 'hooks'
+        if: matrix.part == 'smoke'
         shell: pwsh
         run: pwsh vendor/srt-win-src/ci/smoke-profile-read.ps1 vendor\srt-win-src\target\release\srt-win.exe vendor\srt-win-src\target\test-hooks\release\srt-win.exe
 
