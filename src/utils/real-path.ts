@@ -58,12 +58,12 @@ export function realPathOf(p: string): string {
  * look for (EACCES), with what the kernel said of it. Whatever else stops the
  * way is thrown. POSIX only.
  *
- * `onLink` is told of each link before it is followed: where the link is, and
- * the names that were still to come after it.
+ * `onTurn` is told of each place where the way turns: a link, before it is
+ * followed, and a directory that a `..` leaves.
  */
 export function wayTo(
   folded: string,
-  onLink?: (link: string, after: readonly string[]) => void,
+  onTurn?: (at: string) => void,
 ): {
   real: string
   rest: string[]
@@ -83,7 +83,10 @@ export function wayTo(
         }
         return { real, rest: [name, ...rest], notThere }
       }
-      if (name === '..') real = real.slice(0, real.lastIndexOf('/'))
+      if (name === '..') {
+        onTurn?.(real)
+        real = real.slice(0, real.lastIndexOf('/'))
+      }
       continue
     }
     const next = `${real}/${name}`
@@ -109,7 +112,7 @@ export function wayTo(
         { code: 'ELOOP', syscall: 'realpath', path: folded },
       )
     }
-    onLink?.(next, rest)
+    onTurn?.(next)
     const target = textOf(fs.readlinkSync, next)
     if (target.startsWith('/')) real = ''
     rest.unshift(...target.split('/'))

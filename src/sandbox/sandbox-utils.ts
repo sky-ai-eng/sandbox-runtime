@@ -184,7 +184,8 @@ function canEnter(dir: string): boolean {
  * hold slashes, and its own submodules are in its `modules` in turn
  * (`modules/a/modules/b`). A directory there is taken for a repository when
  * it holds a file named `config`. Links are not followed, as the scan follows
- * none.
+ * none, but for one on the way to `<gitDir>/modules` itself. What is found is
+ * spelled from `modulesDir`, which a caller gives as where that leads.
  *
  * THREAT: what a sandboxed command left there decides what the next wrap
  * finds. A repository is known by its config because that is the one file in
@@ -199,11 +200,11 @@ export function submoduleRepositories(
   budget: { directories: number } = {
     directories: SUBMODULE_WALK_MAX_DIRECTORIES,
   },
+  modulesDir = path.join(gitDir, 'modules'),
 ): {
   repositories: string[]
   unreadable: string[]
 } {
-  const modulesDir = path.join(gitDir, 'modules')
   const whole = { repositories: [], unreadable: [modulesDir] }
   const repositories: string[] = []
   const unreadable: string[] = []
@@ -286,6 +287,11 @@ export interface MandatoryDenyScanOptions {
   allowGitConfig?: boolean
   allowGitmodules?: boolean
   allowIdeDirectories?: boolean
+  /**
+   * Where the `modules` of a git directory is, for a caller that needs what
+   * is found there without a link on the way.
+   */
+  modulesOf?: (gitDir: string) => string
 }
 
 /**
@@ -297,6 +303,7 @@ function mandatoryDenyScanner({
   allowGitConfig = false,
   allowGitmodules = false,
   allowIdeDirectories = false,
+  modulesOf,
 }: MandatoryDenyScanOptions): {
   visit(dir: string, entries: fs.Dirent[] | unknown, next: string[]): void
   finish(complete: boolean, submodules?: boolean): MandatoryDenyScan
@@ -419,6 +426,7 @@ function mandatoryDenyScanner({
         const { repositories, unreadable } = submoduleRepositories(
           gitDir,
           budget,
+          modulesOf?.(gitDir),
         )
         for (const dir of unreadable) unlisted.push(dir)
         for (const repository of repositories) {

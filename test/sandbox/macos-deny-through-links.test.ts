@@ -205,6 +205,128 @@ describe.if(isMacOS)('macOS: denies through links', () => {
     })
   })
 
+  describe('one command that prepares the next', () => {
+    /** What the second of two commands prints, each wrapped on its own. */
+    const both = (first: string, second: string, rules: Rules): string => {
+      run(first, rules)
+      return run(second, rules)
+    }
+
+    beforeEach(() => writeFileSync(join(real, 'x'), 'safe'))
+
+    it.each(['denyRead', 'credentialDenies'] as const)(
+      'cannot remove a link that a %s entry goes through',
+      list => {
+        const rules = { [list]: [join(viaTmp, 'link', 'x')] }
+        expect(both(`rm '${link}'`, `cat '${real}/x'`, rules)).toBe('')
+        const over = `ln -s other '${root}/l'; mv -fh '${root}/l' '${link}'`
+        expect(both(over, `cat '${real}/x'`, rules)).toBe('')
+      },
+    )
+
+    it('cannot remove an entry that is a link, or a link further on', () => {
+      const name = join(root, 'name')
+      symlinkSync('link/x', name)
+      const rules = { denyRead: [join(viaTmp, 'name')] }
+      expect(both(`rm '${name}'`, `cat '${real}/x'`, rules)).toBe('')
+      expect(both(`rm '${link}'`, `cat '${real}/x'`, rules)).toBe('')
+    })
+
+    it.each(['chmod 000', 'chmod +a "everyone deny search"'])(
+      'cannot shut a directory above a link: %s',
+      shut => {
+        const holder = join(root, 'holder')
+        mkdirSync(join(holder, 'in'), { recursive: true })
+        symlinkSync(real, join(holder, 'in', 'link'))
+        const entry = join(holder, 'in', 'link', 'x')
+        const first = `${shut} '${holder}'`
+
+        const read = both(first, `cat '${real}/x'`, { denyRead: [entry] })
+        both(first, `echo evil > '${real}/x'`, { denyWrite: [entry] })
+        spawnSync('chmod', ['-N', holder])
+        spawnSync('chmod', ['755', holder])
+        expect(read).toBe('')
+        expect(readFileSync(join(real, 'x'), 'utf8')).toBe('safe')
+      },
+    )
+
+    it('gains nothing by shutting the directory of a denied file', () => {
+      const first = `chmod 000 '${real}'`
+      const file = join(viaTmp, 'real', 'x')
+      const open = `chmod 755 '${real}'`
+      const read = both(first, `${open}; cat '${file}'`, { denyRead: [file] })
+      expect(read).toBe('')
+      both(first, `${open}; echo evil > '${file}'`, { denyWrite: [file] })
+      spawnSync('chmod', ['755', real])
+      expect(readFileSync(file, 'utf8')).toBe('safe')
+    })
+
+    it.each([true, false])(
+      'cannot turn a link that leads through d/../real, d there: %p',
+      isThere => {
+        const through = join(root, 'through')
+        if (isThere) mkdirSync(join(root, 'd'))
+        symlinkSync('d/../real', through)
+        const first = `cd '${root}'; rmdir d; mkdir -p evil/sub evil/real
+          ln -s evil/sub d; echo evil > evil/real/x`
+
+        const rules = { denyRead: [join(through, 'x')] }
+        expect(both(first, `cat '${real}/x'`, rules)).toBe('')
+        run(first, { denyWrite: [join(through, 'x')] })
+        // With no `d` the link leads nowhere, and has to stay so.
+        expect(existsSync(join(through, 'x'))).toBe(isThere)
+        expect(readFileSync(join(real, 'x'), 'utf8')).toBe('safe')
+      },
+    )
+
+    it('can still use what is beside the link', () => {
+      const other = join(root, 'other')
+      mkdirSync(other)
+      const command = `cat '${link}/y'; chmod 700 '${other}' &&
+        echo x > '${root}/new' && rm '${root}/new' && rmdir '${other}'`
+      writeFileSync(join(real, 'y'), 'open')
+      const rules = { denyRead: [join(link, 'x')] }
+      expect(run(command, rules)).toBe('open')
+      expect(existsSync(other)).toBe(false)
+    })
+  })
+
+  it('keeps an entry that another, through a link, would fold onto', () => {
+    // `y/../z` in the place of `z`: five names with the leaf `z` make a group.
+    mkdirSync(join(root, 'q', 't'), { recursive: true })
+    symlinkSync('q/t', join(root, 'y'))
+    symlinkSync('y/../z', join(root, 'l'))
+    writeFileSync(join(root, 'z'), 'safe')
+    const grouped = ['a', 'b', 'c', 'e'].map(name => join(root, 'y', name, 'z'))
+    run(`echo evil > '${root}/z'`, {
+      denyWrite: [join(root, 'z'), ...grouped, join(root, 'l')],
+    })
+    expect(readFileSync(join(root, 'z'), 'utf8')).toBe('safe')
+  })
+
+  it('fails the wrap where it cannot tell what a deny leads to', () => {
+    writeFileSync(join(root, 'file'), '')
+    symlinkSync('file/../real', join(root, 'broken'))
+    const denied = join(root, 'broken', 'x')
+    for (const rules of [{ denyRead: [denied] }, { denyWrite: [denied] }]) {
+      expect(() => run('true', rules)).toThrow(
+        `Cannot deny access to ${denied}: where it leads cannot be told`,
+      )
+    }
+  })
+
+  it('names each path once, whatever links lead to it', () => {
+    const denied = join(viaTmp, 'a', 'x')
+    const profile = wrapCommandWithSandboxMacOS({
+      command: 'true',
+      needsNetworkRestriction: false,
+      readConfig: { denyOnly: [denied] },
+      writeConfig: undefined,
+    })
+    expect(profile).toContain(`(subpath "${join(root, 'a', 'x')}")`)
+    expect(profile).not.toContain(`"${denied}"`)
+  })
+
   describe('the protected names of a working directory', () => {
     let project: string
 
@@ -251,12 +373,49 @@ describe.if(isMacOS)('macOS: denies through links', () => {
           expect(canWrite(join(repository, 'index'), {})).toBe(true)
         }
 
-        const a = join(real, 'modules', 'a')
-        run(`mv '${a}' '${root}/a'; echo x > '${root}/a/hooks/x'; \
-          mv '${root}/a' '${a}'`)
-        expect(existsSync(join(a, 'hooks', 'x'))).toBe(false)
+        for (const name of ['a', 'nested/e']) {
+          const at = join(real, 'modules', name)
+          run(`mv '${at}' '${root}/r'; echo x > '${root}/r/hooks/x'; \
+            mv '${root}/r' '${at}'`)
+          expect(existsSync(join(at, 'hooks', 'x'))).toBe(false)
+        }
       },
       20_000,
+    )
+
+    it.each([
+      ['found by the scan', false],
+      ['protected by pattern, with too much to scan', true],
+    ])(
+      'are protected where .git/modules is a link: %s',
+      (_, tooMuch) => {
+        mkdirSync(join(project, '.git'))
+        const modules = join('.git', 'modules')
+        symlinkSync(real, join(project, modules))
+        mkdirSync(join(real, 'a', 'hooks'), { recursive: true })
+        writeFileSync(join(real, 'a', 'config'), '')
+        if (tooMuch) floodPastMacScan(project)
+
+        const hook = join(modules, 'a', 'hooks', 'x')
+        expect(canWrite(hook, {})).toBe(false)
+        run(`rm ${modules}`)
+        expect(canWrite(hook, {})).toBe(false)
+      },
+      20_000,
+    )
+
+    it.each(['modules/a', 'modules', '.'])(
+      "are protected after a command shuts the linked .git's %s",
+      shut => {
+        symlinkSync('../real', join(project, '.git'))
+        mkdirSync(join(real, 'modules', 'a', 'hooks'), { recursive: true })
+        writeFileSync(join(real, 'modules', 'a', 'config'), '')
+
+        run(`chmod 000 .git/${shut}`)
+        run(`chmod 755 .git/${shut}; echo x > .git/modules/a/hooks/x`)
+        spawnSync('chmod', ['755', join(real, shut)])
+        expect(existsSync(join(real, 'modules', 'a', 'hooks', 'x'))).toBe(false)
+      },
     )
 
     it('leave /dev/null writable where one is a link to it', () => {
