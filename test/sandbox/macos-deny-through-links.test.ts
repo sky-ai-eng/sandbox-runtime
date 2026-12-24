@@ -297,7 +297,8 @@ describe.if(isMacOS)('macOS: denies through links', () => {
     writeFileSync(file, 'secret\n')
     symlinkSync('file', join(root, 'to-file'))
     symlinkSync('to-file/', entry)
-    expect(run(`cat '${entry}'`)).toBe('secret\n')
+    // macOS 26 opens nothing at `entry`, and macOS 15 the file.
+    expect(run(`cat '${entry}'`)).toBe(existsSync(entry) ? 'secret\n' : '')
 
     expect(run(`cat '${entry}'`, { denyRead: [entry] })).toBe('')
     expect(run(`cat '${file}'`, { denyRead: [entry] })).toBe('')
@@ -329,6 +330,20 @@ describe.if(isMacOS)('macOS: denies through links', () => {
     run(`cd '${root}'; echo evil > broken/x; echo evil > loop/x`, rules)
     expect(readFileSync(join(real, 'x'), 'utf8')).toBe('safe')
   })
+
+  it.each(['file/', 'file/.'])(
+    'keeps the file in place that stops a link to %s',
+    target => {
+      const [file, entry] = [join(root, 'file'), join(root, 'entry')]
+      writeFileSync(file, '')
+      symlinkSync(target, entry)
+
+      run(`rm '${file}' && mkdir '${file}' && echo evil > '${entry}/x'`, {
+        denyWrite: [entry],
+      })
+      expect(existsSync(join(entry, 'x'))).toBe(false)
+    },
+  )
 
   it('fails the wrap where it cannot tell what a deny leads to', () => {
     symlinkSync('n'.repeat(300), join(root, 'broken'))

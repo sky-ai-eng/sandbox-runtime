@@ -130,7 +130,7 @@ describe.if(!isWindows)('realPathOf', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
-  // Links to `link/`, where `link` leads to a file: macOS drops the slash.
+  // Links to `link/`, where `link` leads to a file: macOS 15 drops the slash.
   const SLASH_AFTER_A_LINK = [
     'a\\b/link-as-a-directory',
     'a\\b/links-as-directories',
@@ -199,7 +199,10 @@ describe.if(!isWindows)('realPathOf', () => {
 
   it.each(SLASH_AFTER_A_LINK)('%s leads where the kernel leads', given => {
     const real = answer(() => realPathOf(at(given)))
-    expect(real.startsWith('/') ? fileAt(real) : real).toBe(fileAt(at(given)))
+    const kernel = fileAt(at(given))
+    // macOS 26 opens nothing there.
+    if (isMacOS && kernel === 'ENOTDIR') return
+    expect(real.startsWith('/') ? fileAt(real) : real).toBe(kernel)
   })
 
   it('gives all of that in Node too', () => {
@@ -285,6 +288,18 @@ describe.if(!isWindows)('realPathOf', () => {
     wayTo(at('by-way-of-left/not-there'), turn => turns.push(turn))
     expect(turns).toEqual([at('by-way-of-left'), at('left')])
   })
+
+  it.each(['file-as-a-directory', 'in-a-file', 'up-from-a-file'])(
+    'tells once of the file that stops the way to %s',
+    name => {
+      const turns: string[] = []
+      const code = answer(
+        () => wayTo(at(`a\\b/${name}`), t => turns.push(t)).real,
+      )
+      expect(code).toBe('ENOTDIR')
+      expect(turns).toEqual([at(`a\\b/${name}`), at('a\\b/file')])
+    },
+  )
 
   // root searches a directory of any mode.
   it.if(process.getuid?.() !== 0).each([
@@ -490,10 +505,14 @@ describe.if(!isWindows)('property: realPathOf', () => {
             const answers = inNode(paths, askNode)
             paths.forEach((p, i) => {
               const real = answer(() => realPathOf(p))
-              expect([p, real.startsWith('/') ? fileAt(real) : real]).toEqual([
-                p,
-                fileAt(resolve(p)),
-              ])
+              const kernel = fileAt(resolve(p))
+              // macOS 26 stops at a slash that macOS 15 drops.
+              const stops = isMacOS && kernel === 'ENOTDIR'
+              if (!stops || !real.startsWith('/')) {
+                expect([p, real.startsWith('/') ? fileAt(real) : real]).toEqual(
+                  [p, kernel],
+                )
+              }
               if (real.startsWith('/')) {
                 expect([p, resolve(real), linksOnTheWayTo(real)]).toEqual([
                   p,
@@ -504,7 +523,7 @@ describe.if(!isWindows)('property: realPathOf', () => {
               const [there, library, own] = answers[i]!
               // Not every C library asks whether what a link's target goes on
               // from is a directory.
-              if (isMacOS && real === 'ENOTDIR') {
+              if (stops) {
                 if (library !== real) console.log(`${p}: ${library}`)
                 return
               }
