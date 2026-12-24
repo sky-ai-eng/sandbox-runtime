@@ -41,16 +41,16 @@ With no settings file, a command has no network access, can read every file, and
 Then run a command through `srt`:
 
 ```bash
-$ srt "curl example.com"
+$ srt curl example.com
 <html>...</html>                                  # allowed domain
 
-$ srt "curl example.org"
+$ srt curl example.org
 Connection blocked by network allowlist           # not in allowedDomains
 
-$ srt "cat README.md"
+$ srt cat README.md
 # Sandbox Runtime (srt)...                        # reads are allowed by default
 
-$ srt "cat ~/.ssh/id_rsa"
+$ srt cat ~/.ssh/id_rsa
 cat: /Users/you/.ssh/id_rsa: Operation not permitted   # denyRead
 ```
 

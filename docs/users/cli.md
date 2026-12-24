@@ -11,7 +11,18 @@ srt --debug curl https://example.com
 
 # With a settings file other than ~/.srt-settings.json
 srt --settings /path/to/srt-settings.json npm install
+
+# A command line for a shell to read, given as one string
+srt -c 'npm ci && npm test'
 ```
+
+`srt`'s own options go before the command. Everything from the command's name on is passed to the command, so `srt git --version` prints git's version. `srt` warns when that includes `--settings` or `--control-fd`, because the command then runs without them. Put `--` before a command that has such an option of its own.
+
+## Exit status
+
+`srt` exits with the command's status. When a signal ends the command, the status is 128 plus the signal's number, as in a shell: 130 for `SIGINT`, 137 for `SIGKILL`, and 143 for `SIGTERM`.
+
+`srt` exits 1 when it does not run the command, or stops it because the [control channel](#the-descriptor) failed.
 
 ## The settings file
 
