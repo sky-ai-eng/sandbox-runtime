@@ -90,22 +90,40 @@ describe.if(isLinux)('Sandbox Integration', () => {
     expect(wrappedCommand).toContain(real)
   })
 
-  it('argv0 mode: builds ARGV0 prefix and uses applyPath verbatim', async () => {
-    const wrappedCommand = await wrapCommandWithSandboxLinux({
-      command: 'echo test',
-      needsNetworkRestriction: false,
-      writeConfig: { allowOnly: ['/tmp'], denyWithinAllow: [] },
-      seccompConfig: { argv0: 'apply-seccomp', applyPath: '/proc/self/fd/3' },
-    })
+  // Only asked whether they are there.
+  const withRelays = {
+    needsNetworkRestriction: true,
+    httpSocketPath: import.meta.path,
+    socksSocketPath: import.meta.path,
+    socatPath: '/usr/bin/socat',
+  }
 
-    expect(wrappedCommand).toContain('ARGV0=apply-seccomp /proc/self/fd/3 ')
-    expect(wrappedCommand).not.toContain('vendor/seccomp')
-  })
+  it.each([
+    [
+      'without relays',
+      { needsNetworkRestriction: false },
+      ' ARGV0 apply-seccomp -- /proc/self/fd/3 ',
+    ],
+    ['with relays', withRelays, 'ARGV0=apply-seccomp /proc/self/fd/3 '],
+  ])(
+    'argv0 mode: sets ARGV0 and uses applyPath verbatim, %s',
+    async (_what, network, expected) => {
+      const wrappedCommand = await wrapCommandWithSandboxLinux({
+        command: 'echo test',
+        ...network,
+        writeConfig: { allowOnly: ['/tmp'], denyWithinAllow: [] },
+        seccompConfig: { argv0: 'apply-seccomp', applyPath: '/proc/self/fd/3' },
+      })
+
+      expect(wrappedCommand).toContain(expected)
+      expect(wrappedCommand).not.toContain('vendor/seccomp')
+    },
+  )
 
   it('argv0 mode: shell-quotes argv0 and applyPath', async () => {
     const wrappedCommand = await wrapCommandWithSandboxLinux({
       command: 'echo test',
-      needsNetworkRestriction: false,
+      ...withRelays,
       writeConfig: { allowOnly: ['/tmp'], denyWithinAllow: [] },
       seccompConfig: { argv0: 'x; rm -rf /', applyPath: '/path with space' },
     })

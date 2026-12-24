@@ -532,12 +532,12 @@ describe.if(!isWindows)('precedence between the read lists', () => {
       expect(countMounts(inner, '--tmpfs', '/usr')).toBe(1)
       expect(countMounts(inner, '--ro-bind', '/usr/bin', '/usr/bin')).toBe(1)
 
+      // Which hides every shell the sandbox could be started with.
       for (const allowRead of [['/usr'], ['/usr/bin']]) {
-        const wrapped = await wrap('credential deny', '/', { allowRead })
-        expect(countMounts(wrapped, '--tmpfs', '/usr')).toBe(1)
-        expect(
-          countMounts(wrapped, '--ro-bind', allowRead[0]!, allowRead[0]!),
-        ).toBe(0)
+        const refusal = wrap('credential deny', '/', { allowRead }).catch(
+          String,
+        )
+        expect(await refusal).toContain('the configuration denies reading')
       }
     })
   })

@@ -38,10 +38,26 @@ import type {
   FsReadRestrictionConfig,
   FsWriteRestrictionConfig,
 } from './sandbox-schemas.js'
-import { getApplySeccompBinaryPath } from './generate-seccomp-filter.js'
+import {
+  applySeccompRefusal,
+  getApplySeccompBinaryPath,
+} from './generate-seccomp-filter.js'
+import {
+  BWRAP,
+  SOCAT,
+  findHostProgram,
+  hostProgram,
+  hostProgramError,
+  namesOnTheWay,
+  noteCommandWrites,
+  plainShells,
+} from './host-programs.js'
+import { makeSocketDir, removeSocketDir } from './socket-dirs.js'
 import type { SeccompConfig } from './sandbox-config.js'
 
 export interface LinuxNetworkBridgeContext {
+  /** Holds the sockets, and nothing else. */
+  socketDir: string
   httpSocketPath: string
   socksSocketPath: string
   httpBridgeProcess: ChildProcess
@@ -1258,6 +1274,8 @@ export type LinuxDependencyOptions = {
   seccompConfig?: SeccompConfig
   bwrapPath?: string
   socatPath?: string
+  /** Whether the seccomp helper is not needed. */
+  allowAllUnixSockets?: boolean
 }
 
 function isExecutable(p: string): boolean {
@@ -1279,8 +1297,12 @@ export function getLinuxDependencyStatus(
   // argv0 mode: apply-seccomp is compiled into the caller's binary — skip
   // the on-disk lookup and trust that applyPath resolves inside bwrap.
   return {
-    hasBwrap: bwrapPath ? isExecutable(bwrapPath) : whichSync('bwrap') !== null,
-    hasSocat: socatPath ? isExecutable(socatPath) : whichSync('socat') !== null,
+    hasBwrap: bwrapPath
+      ? isExecutable(bwrapPath)
+      : hostProgramError(BWRAP) === null,
+    hasSocat: socatPath
+      ? isExecutable(socatPath)
+      : hostProgramError(SOCAT) === null,
     hasSeccompApply: seccompConfig?.argv0
       ? true
       : getApplySeccompBinaryPath(seccompConfig?.applyPath) !== null,
@@ -1293,7 +1315,8 @@ export function getLinuxDependencyStatus(
 export function checkLinuxDependencies(
   opts?: LinuxDependencyOptions,
 ): SandboxDependencyCheck {
-  const { seccompConfig, bwrapPath, socatPath } = opts ?? {}
+  const { seccompConfig, bwrapPath, socatPath, allowAllUnixSockets } =
+    opts ?? {}
   const errors: string[] = []
   const warnings: string[] = []
 
@@ -1304,22 +1327,30 @@ export function checkLinuxDependencies(
     if (isExecutable(bwrapPath)) usableBwrap = bwrapPath
     else errors.push(`bubblewrap (bwrap) not executable at ${bwrapPath}`)
   } else {
-    usableBwrap = whichSync('bwrap')
-    if (usableBwrap === null) errors.push('bubblewrap (bwrap) not installed')
+    usableBwrap = findHostProgram(BWRAP.name)
+    const bwrapError = hostProgramError(BWRAP)
+    if (bwrapError !== null) errors.push(bwrapError)
   }
 
   if (socatPath) {
     if (!isExecutable(socatPath))
       errors.push(`socat not executable at ${socatPath}`)
-  } else if (whichSync('socat') === null) {
-    errors.push('socat not installed')
+  } else {
+    const socatError = hostProgramError(SOCAT)
+    if (socatError !== null) errors.push(socatError)
   }
 
   if (
     !seccompConfig?.argv0 &&
     getApplySeccompBinaryPath(seccompConfig?.applyPath) === null
   ) {
-    warnings.push('seccomp not available - unix socket access not restricted')
+    const refusal = allowAllUnixSockets
+      ? null
+      : applySeccompRefusal(seccompConfig?.applyPath)
+    if (refusal !== null) errors.push(refusal)
+    else {
+      warnings.push('seccomp not available - unix socket access not restricted')
+    }
   }
 
   const uid0Error = uid0SandboxError({
@@ -1452,9 +1483,9 @@ export function uid0SandboxError({
 const uid0UserNamespaceProbes = new Map<string, string | null>()
 
 /**
- * Run `bwrap --unshare-user --dev-bind / / true` once and report whether this
- * kernel actually refuses to map uid 0. `null` means it does not, so there is
- * nothing to report; otherwise bubblewrap's own first stderr line, or the
+ * Run `bwrap --unshare-user --dev-bind / / /bin/sh -c :` once and report
+ * whether this kernel actually refuses to map uid 0. `null` means it does not,
+ * so there is nothing to report; otherwise bubblewrap's own first stderr line, or the
  * empty string when the probe could not be run at all and the prediction
  * stands unaided.
  */
@@ -1464,7 +1495,8 @@ function probeUid0UserNamespace(bwrap: string): string | null {
 
   const probe = spawnSync(
     bwrap,
-    ['--unshare-user', '--dev-bind', '/', '/', 'true'],
+    // THREAT: this is no sandbox, so what it runs is named by its path.
+    ['--unshare-user', '--dev-bind', '/', '/', '/bin/sh', '-c', ':'],
     {
       timeout: 5000,
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -1514,12 +1546,26 @@ export async function initializeLinuxNetworkBridge(
   socksProxyPort: number,
   socatPath?: string,
 ): Promise<LinuxNetworkBridgeContext> {
-  const socat = socatPath ?? 'socat'
-  const socketId = randomBytes(8).toString('hex')
-  const httpSocketPath = join(tmpdir(), `claude-http-${socketId}.sock`)
+  const socat = socatPath ?? hostProgram(SOCAT)
+  const socketDir = makeSocketDir('srt-bridge-')
+  try {
+    return await startBridges(httpProxyPort, socksProxyPort, socat, socketDir)
+  } catch (error) {
+    removeSocketDir(socketDir)
+    throw error
+  }
+}
+
+async function startBridges(
+  httpProxyPort: number,
+  socksProxyPort: number,
+  socat: string,
+  socketDir: string,
+): Promise<LinuxNetworkBridgeContext> {
+  const httpSocketPath = join(socketDir, 'http.sock')
   // Only allocated when ports differ; in the mux case the SOCKS side
   // reuses httpSocketPath.
-  const socksSocketPath = join(tmpdir(), `claude-socks-${socketId}.sock`)
+  const socksSocketPath = join(socketDir, 'socks.sock')
 
   // Start HTTP bridge
   const httpSocatArgs = [
@@ -1653,6 +1699,7 @@ export async function initializeLinuxNetworkBridge(
   }
 
   return {
+    socketDir,
     httpSocketPath,
     socksSocketPath: socksSockPath,
     httpBridgeProcess,
@@ -1673,16 +1720,6 @@ export async function initializeLinuxNetworkBridge(
  * both. A wrap with no helper gives bubblewrap --disable-userns instead.
  */
 const NESTED_USERNS_ENV = 'SRT_ALLOW_NESTED_USERNS'
-
-/**
- * The assignment the helper's command line starts with, so that the variable
- * holds what the configuration says: the wrap reaches the helper through a
- * shell, whose start-up files (BASH_ENV) could set it after bubblewrap cleared
- * it, and an assignment before a command is made after those.
- */
-function helperEnvironmentPrefix(allowNestedUserNamespaces: boolean): string {
-  return `${NESTED_USERNS_ENV}=${allowNestedUserNamespaces ? '1' : '0'} `
-}
 
 // Keyed by path, like the uid-0 probe. Only an answer is kept: a probe that
 // failed is made again the next time.
@@ -1716,29 +1753,31 @@ export function bwrapCanDisableUserns(bwrap: string): boolean {
 
 let noUsernsLimitLogged = false
 
+/** How apply-seccomp is started, which takes the command after it. */
+type SeccompHelper = { path: string; env: Record<string, string> }
+
 /**
  * Resolve how to invoke apply-seccomp: either a standalone binary path, or a
- * multicall-binary prefix that dispatches on the ARGV0 env var.
- *
- * Returns a shell-ready string ending in a trailing space — callers append
- * quote([shell, '-c', cmd]). Returns undefined when seccomp is
- * unavailable (no argv0, no binary found).
+ * multicall binary that dispatches on the ARGV0 env var. Returns undefined
+ * when seccomp is unavailable (no argv0, no binary found).
  *
  * When argv0 is set, applyPath is used verbatim (no existence check); the
  * caller is responsible for ensuring it resolves inside the bwrap namespace.
  */
-function resolveApplySeccompPrefix(
+function resolveApplySeccomp(
   applyPath: string | undefined,
   argv0: string | undefined,
-): string | undefined {
+  allowNestedUserNamespaces: boolean,
+): SeccompHelper | undefined {
+  const env = { [NESTED_USERNS_ENV]: allowNestedUserNamespaces ? '1' : '0' }
   if (argv0) {
     if (!applyPath) {
       throw new Error('seccompConfig.argv0 requires seccompConfig.applyPath')
     }
-    return `ARGV0=${quote([argv0])} ${quote([applyPath])} `
+    return { path: applyPath, env: { ...env, ARGV0: argv0 } }
   }
-  const binary = getApplySeccompBinaryPath(applyPath)
-  return binary ? `${quote([binary])} ` : undefined
+  const path = getApplySeccompBinaryPath(applyPath)
+  return path === null ? undefined : { path, env }
 }
 
 /**
@@ -1761,8 +1800,8 @@ function resolveApplySeccompPrefix(
  *
  * INVARIANT: these lines start no program. They run before the seccomp
  * filter is on, so anything found on `PATH` here would run without it. That
- * is why they poll without a pause: `sleep` is a program in all three
- * shells.
+ * is why they poll without a pause: `sleep` is a program in every shell that
+ * is `/bin/sh` somewhere.
  *
  * No `!`: shell-quote would put a backslash before it that the shell keeps.
  * No `%1`: dash resolves no job outside an interactive shell.
@@ -1782,26 +1821,22 @@ const RELAYS_LISTEN = [
   '  _srt_now=$((${_srt_now%.*} * 100 + 1${_srt_now#*.}))',
   '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 30 ] || break',
   'done',
-  'unset _srt_since _srt_now _srt_up _srt_counts _srt_kind _srt_skip _srt_inuse _srt_http _srt_socks',
 ]
 
 /**
- * Build the command that runs inside the sandbox.
- * Sets up HTTP proxy on port 3128 and SOCKS proxy on port 1080
+ * The script that sets up the HTTP proxy on port 3128 and the SOCKS proxy on
+ * port 1080 inside the sandbox, and then runs `command`, a line of shell. For
+ * any of plainShells(), and whichever shell `/bin/sh` is.
  */
-function buildSandboxCommand(
+function buildSandboxScript(
   httpSocketPath: string,
   socksSocketPath: string,
-  userCommand: string,
-  applySeccompPrefix: string | undefined,
-  shell?: string,
-  socatPath?: string,
+  command: string,
+  socatPath: string,
 ): string {
-  // Default to bash for backward compatibility
-  const shellPath = shell || 'bash'
-  // Host filesystem is bind-mounted into the sandbox, so an explicit
-  // socatPath resolves to the same binary inside bwrap.
-  const socat = quote([socatPath ?? 'socat'])
+  // Host filesystem is bind-mounted into the sandbox, so socatPath resolves
+  // to the same binary inside bwrap.
+  const socat = quote([socatPath])
   // socat's own backlog is 5. A connection that finds the queue full is
   // dropped, and tried again after 1 s, then 2 s, 4 s and so on: of a package
   // installer's burst, some wait for a minute. The kernel caps the number.
@@ -1811,34 +1846,60 @@ function buildSandboxCommand(
   // nothing listens; one that takes IPv4 refuses a client to which `localhost`
   // is ::1 and that tries no second address. So the family is named: IPv6 with
   // IPv4 mapped in, which serves both, and IPv4 alone where that fails.
-  const relay = (port: number, socketPath: string): string =>
-    `{ ${socat} TCP6-LISTEN:${port},ipv6only=0,${listen} UNIX-CONNECT:${socketPath} || ` +
-    `exec ${socat} TCP4-LISTEN:${port},${listen} UNIX-CONNECT:${socketPath}; } >/dev/null 2>&1 &`
-  const socatCommands = [
+  const relay = (port: number, socketPath: string): string => {
+    const connect = quote([`UNIX-CONNECT:${socketPath}`])
+    return (
+      `{ ${socat} TCP6-LISTEN:${port},ipv6only=0,${listen} ${connect} || ` +
+      `exec ${socat} TCP4-LISTEN:${port},${listen} ${connect}; } >/dev/null 2>&1 &`
+    )
+  }
+  return [
     relay(3128, httpSocketPath),
     '_srt_http=$!',
     relay(1080, socksSocketPath),
     '_srt_socks=$!',
     // The trap saves the status the script is exiting with and exits with
-    // it. A bare `exit` inside an EXIT trap is not portable: bash and dash
-    // keep the script's status, zsh takes the status of the trap's own last
-    // command (the kill), so under zsh a failing command reported 0. Single
-    // quotes, so $? and $rc are read when the trap runs, not when it is set.
-    "trap 'rc=$?; kill %1 %2 2>/dev/null; exit $rc' EXIT",
+    // it: a bare `exit` in an EXIT trap leaves the status to the shell.
+    // Single quotes, so $? and $rc are read when the trap runs, not when it
+    // is set.
+    `trap 'rc=$?; kill "$_srt_http" "$_srt_socks" 2>/dev/null; exit $rc' EXIT`,
     ...RELAYS_LISTEN,
-  ]
+    // Last, so that the relays have made their Unix sockets when the command
+    // line is the seccomp helper's.
+    command,
+  ].join('\n')
+}
 
-  // apply-seccomp runs after socat so socat can still create Unix sockets.
-  if (applySeccompPrefix) {
-    const applySeccompCmd =
-      applySeccompPrefix + quote([shellPath, '-c', userCommand])
-    const innerScript = [...socatCommands, applySeccompCmd].join('\n')
-    return `${shellPath} -c ${quote([innerScript])}`
-  } else {
-    const innerScript = [...socatCommands, `eval ${quote([userCommand])}`].join(
-      '\n',
-    )
-    return `${shellPath} -c ${quote([innerScript])}`
+/**
+ * Whether `program` can be started inside the sandbox that `mounts` make: the
+ * mounts of generateFilesystemArgs, `--tmpfs` with a destination and binds
+ * with a source and a destination, in the order bubblewrap makes them.
+ */
+function mountsShow(mounts: readonly string[], program: string): boolean {
+  try {
+    const real = realPathOf(program)
+    for (const name of namesOnTheWay(program)) {
+      // Of the last mount over it. A tmpfs has no source.
+      let source: string | undefined
+      let dest = ''
+      for (let i = 0; i < mounts.length; ) {
+        const words = mounts[i] === '--tmpfs' ? 2 : 3
+        const over = mounts[i + words - 1]!
+        if (isAtOrUnder(name, over)) {
+          dest = over
+          source = words === 3 ? mounts[i + 1] : undefined
+        }
+        i += words
+      }
+      if (source === undefined) return false
+      const shown = path.join(source, path.relative(dest, name))
+      if (realPathOf(shown) !== realPathOf(name)) return false
+      // Bound under the name of a link, it is the file itself there.
+      if (dest === name && realPathOf(name) === real) return true
+    }
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -3635,6 +3696,8 @@ export async function wrapCommandWithSandboxLinux(
     return command
   }
 
+  const dropCommandWrites = noteCommandWrites(writeConfig)
+
   // Mark this sandbox invocation as active. cleanupBwrapMountPoints() will
   // defer file deletion until this (and every other concurrent) invocation
   // has been cleaned up. The matching decrement happens in
@@ -3653,28 +3716,28 @@ export async function wrapCommandWithSandboxLinux(
   )
 
   const bwrapArgs: string[] = ['--new-session', '--die-with-parent']
-  let applySeccompPrefix: string | undefined
+  let applySeccomp: SeccompHelper | undefined
 
   try {
     // ========== SECCOMP FILTER (Unix Socket Blocking) ==========
     // apply-seccomp wraps the workload and applies the baked-in BPF filter
     // that blocks socket(AF_UNIX, ...). Skipped when allowAllUnixSockets is true.
     if (!allowAllUnixSockets) {
-      applySeccompPrefix = resolveApplySeccompPrefix(
+      applySeccomp = resolveApplySeccomp(
         seccompConfig?.applyPath,
         seccompConfig?.argv0,
+        allowNestedUserNamespaces === true,
       )
 
-      if (!applySeccompPrefix) {
+      if (!applySeccomp) {
+        const refusal = applySeccompRefusal(seccompConfig?.applyPath)
+        if (refusal !== null) throw new Error(refusal)
         logForDebugging(
           '[Sandbox Linux] apply-seccomp binary not available - unix socket blocking disabled. ' +
             'Install @sky-ai-eng/sandbox-runtime globally for full protection.',
           { level: 'warn' },
         )
       } else {
-        applySeccompPrefix =
-          helperEnvironmentPrefix(allowNestedUserNamespaces === true) +
-          applySeccompPrefix
         logForDebugging(
           '[Sandbox Linux] Applying seccomp filter for Unix socket blocking',
         )
@@ -3688,7 +3751,7 @@ export async function wrapCommandWithSandboxLinux(
     // ========== VIOLATION OBSERVATION (best-effort) ==========
     // Only meaningful when apply-seccomp will run — it is the binary that
     // installs the USER_NOTIF filter and ships the listener fd.
-    if (observeSocketPath && applySeccompPrefix) {
+    if (observeSocketPath && applySeccomp) {
       if (fs.existsSync(observeSocketPath)) {
         bwrapArgs.push('--bind', observeSocketPath, observeSocketPath)
         bwrapArgs.push('--setenv', 'SRT_OBSERVE_SOCK', observeSocketPath)
@@ -3841,7 +3904,10 @@ export async function wrapCommandWithSandboxLinux(
       allowIdeDirectories,
       abortSignal,
     )
-    makeSocketMountPoints(filePlaceholders, bwrapPath ?? whichSync('bwrap'))
+    makeSocketMountPoints(
+      filePlaceholders,
+      bwrapPath ?? findHostProgram(BWRAP.name),
+    )
     const mountsStart = bwrapArgs.length
     bwrapArgs.push(...fsArgs)
     const mounts = {
@@ -3878,7 +3944,7 @@ export async function wrapCommandWithSandboxLinux(
       ...capabilityArgs({
         euid,
         hasSetfcap,
-        usesSeccompHelper: applySeccompPrefix !== undefined,
+        usesSeccompHelper: applySeccomp !== undefined,
       }),
     )
     if (!enableWeakerNestedSandbox) {
@@ -3894,20 +3960,17 @@ export async function wrapCommandWithSandboxLinux(
 
     // The caller's environment decides nothing about the command's namespaces:
     // the variable is cleared after every other environment operation, which
-    // bubblewrap applies in argument order, and helperEnvironmentPrefix sets it.
+    // bubblewrap applies in argument order, and set again for the helper alone.
     bwrapArgs.push('--unsetenv', NESTED_USERNS_ENV)
 
     // With no helper to refuse user namespaces, bubblewrap is asked to. Never
     // beside the helper, which makes one of its own, and not under
     // enableWeakerNestedSandbox: bubblewrap does it by writing a sysctl, and
     // dies on the read-only /proc/sys of an unprivileged container.
-    if (
-      applySeccompPrefix === undefined &&
-      allowNestedUserNamespaces !== true
-    ) {
+    if (applySeccomp === undefined && allowNestedUserNamespaces !== true) {
       const bwrap = enableWeakerNestedSandbox
         ? null
-        : (bwrapPath ?? whichSync('bwrap'))
+        : (bwrapPath ?? findHostProgram(BWRAP.name))
       if (bwrap !== null && bwrapCanDisableUserns(bwrap)) {
         bwrapArgs.push('--disable-userns')
       } else if (!noUsernsLimitLogged) {
@@ -3935,30 +3998,51 @@ export async function wrapCommandWithSandboxLinux(
     if (!shell) {
       throw new Error(`Shell '${shellName}' not found in PATH`)
     }
-    bwrapArgs.push('--', shell, '-c')
+    const userCommand = [shell, '-c', command]
+    const hasRelays =
+      needsNetworkRestriction && httpSocketPath && socksSocketPath
 
-    // With network restrictions, route the command through buildSandboxCommand
-    // so socat starts before seccomp is applied. Otherwise invoke apply-seccomp
-    // directly if we have a binary.
-    if (needsNetworkRestriction && httpSocketPath && socksSocketPath) {
-      const sandboxCommand = buildSandboxCommand(
-        httpSocketPath,
-        socksSocketPath,
-        command,
-        applySeccompPrefix,
-        shell,
-        socatPath,
+    // THREAT: what runs before the seccomp helper can open any Unix socket of
+    // the host. The user's shell reads start-up files, which a command may
+    // have written ($BASH_ENV, .zshenv), so it starts behind the helper.
+    if (hasRelays) {
+      const relayShell = plainShells().find(([program]) =>
+        mountsShow(fsArgs, program!),
       )
-      bwrapArgs.push(sandboxCommand)
-    } else if (applySeccompPrefix) {
-      const applySeccompCmd = applySeccompPrefix + quote([shell, '-c', command])
-      bwrapArgs.push(applySeccompCmd)
+      if (relayShell === undefined) {
+        const shells = plainShells().map(([program]) => program)
+        throw new Error(
+          `The sandbox's network is started by a shell, and the ` +
+            `configuration denies reading ${shells.join(' and ')}: add one ` +
+            `to filesystem.allowRead`,
+        )
+      }
+      const helper = applySeccomp
+        ? Object.entries(applySeccomp.env)
+            .map(([name, value]) => `${name}=${quote([value])} `)
+            .join('') + `${quote([applySeccomp.path])} `
+        : ''
+      bwrapArgs.push(
+        '--',
+        ...relayShell,
+        buildSandboxScript(
+          httpSocketPath,
+          socksSocketPath,
+          helper + quote(userCommand),
+          socatPath ?? hostProgram(SOCAT),
+        ),
+      )
+    } else if (applySeccomp) {
+      for (const [name, value] of Object.entries(applySeccomp.env)) {
+        bwrapArgs.push('--setenv', name, value)
+      }
+      bwrapArgs.push('--', applySeccomp.path, ...userCommand)
     } else {
-      bwrapArgs.push(command)
+      bwrapArgs.push('--', ...userCommand)
     }
 
     const wrappedCommand = renderBwrapInvocation(
-      bwrapPath ?? 'bwrap',
+      bwrapPath ?? hostProgram(BWRAP),
       bwrapArgs,
       mounts,
     )
@@ -3968,7 +4052,7 @@ export async function wrapCommandWithSandboxLinux(
     if (hasReadRestrictions || hasWriteRestrictions)
       restrictions.push('filesystem')
     if (hasEnvRestrictions) restrictions.push('env')
-    if (applySeccompPrefix) restrictions.push('seccomp(unix-block)')
+    if (applySeccomp) restrictions.push('seccomp(unix-block)')
 
     logForDebugging(
       `[Sandbox Linux] Wrapped command with bwrap (${restrictions.join(', ')} restrictions)`,
@@ -3979,6 +4063,8 @@ export async function wrapCommandWithSandboxLinux(
     if (forcedCleanups !== countedAfter) activeSandboxCount++
     return wrappedCommand
   } catch (error) {
+    // It wrapped nothing, so no command can have written there by it.
+    dropCommandWrites()
     // Undo the activeSandboxCount increment — the caller won't call
     // cleanupBwrapMountPoints() for a wrap that threw. A command that ended
     // meanwhile deferred its removal to this wrap, so it runs here. After a

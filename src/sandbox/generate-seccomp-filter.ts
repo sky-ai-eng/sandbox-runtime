@@ -4,16 +4,54 @@ import * as fs from 'node:fs'
 import { exec, execSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { logForDebugging } from '../utils/debug.js'
+import { getPlatform } from '../utils/platform.js'
+import { quote } from '../utils/shell-quote.js'
+import {
+  findHostProgram,
+  refusedNpm,
+  searchPathForNpm,
+} from './host-programs.js'
 
-// Cache for path lookups (key: explicit path or empty string, value: resolved path or null)
+// Cache for path lookups (key: explicit path or empty string, value: resolved path or null).
+// A path that took npm to find is not kept: see globalNpmPaths.
 const applySeccompPathCache = new Map<string, string | null>()
 
-// Cache for global npm paths (computed once per process)
-let cachedGlobalNpmPaths: string[] | null = null
-let pendingGlobalNpmPaths: Promise<string[]> | null = null
+// What npm answered, by the npm and the PATH it was asked with (NpmQuestion's
+// key). Both change with what commands may write: the npm asked before that is
+// known, or under another configuration, can be another one, with another root.
+const globalNpmPaths = new Map<string, string[]>()
+const pendingGlobalNpmPaths = new Map<string, Promise<string[]>>()
 
-const NPM_ROOT_COMMAND = 'npm root -g'
 const NPM_ROOT_TIMEOUT_MS = 5000
+
+interface NpmQuestion {
+  command: string
+  options: { cwd?: string; env?: NodeJS.ProcessEnv }
+  key: string
+}
+
+/**
+ * The shell command that asks npm for its global root, and what to run it
+ * with. Undefined where there is no npm but one a sandboxed command could have
+ * put on `PATH`.
+ *
+ * THREAT: npm is a script whose interpreter is looked for on `PATH` too, and
+ * the npm of a version manager reads which npm to run from the directory it
+ * starts in. A command could have written both in the project.
+ */
+function npmRootCommand(): NpmQuestion | undefined {
+  if (getPlatform() === 'windows') {
+    return { command: 'npm root -g', options: {}, key: '' }
+  }
+  const npm = findHostProgram('npm')
+  if (npm === null) return undefined
+  const PATH = searchPathForNpm()
+  return {
+    command: quote([npm, 'root', '-g']),
+    options: { cwd: '/', env: { ...process.env, PATH } },
+    key: `${npm}:${PATH}`,
+  }
+}
 
 /**
  * Get paths to check for globally installed @sky-ai-eng/sandbox-runtime package.
@@ -24,11 +62,15 @@ const NPM_ROOT_TIMEOUT_MS = 5000
  * filled the cache; initialize() goes through the async variant.
  */
 export function getGlobalNpmPaths(): string[] {
-  if (cachedGlobalNpmPaths) return cachedGlobalNpmPaths
+  const npm = npmRootCommand()
+  if (!npm) return buildGlobalNpmPaths(undefined)
+  const cached = globalNpmPaths.get(npm.key)
+  if (cached) return cached
 
   let npmRoot: string | undefined
   try {
-    npmRoot = execSync(NPM_ROOT_COMMAND, {
+    npmRoot = execSync(npm.command, {
+      ...npm.options,
       encoding: 'utf8',
       timeout: NPM_ROOT_TIMEOUT_MS,
       stdio: ['pipe', 'pipe', 'ignore'],
@@ -36,8 +78,9 @@ export function getGlobalNpmPaths(): string[] {
   } catch {
     // npm not available or failed
   }
-  cachedGlobalNpmPaths = buildGlobalNpmPaths(npmRoot)
-  return cachedGlobalNpmPaths
+  const paths = buildGlobalNpmPaths(npmRoot)
+  globalNpmPaths.set(npm.key, paths)
+  return paths
 }
 
 /**
@@ -48,14 +91,18 @@ export function getGlobalNpmPaths(): string[] {
  * variant does.
  */
 export function getGlobalNpmPathsAsync(): Promise<string[]> {
-  if (cachedGlobalNpmPaths) return Promise.resolve(cachedGlobalNpmPaths)
-  if (pendingGlobalNpmPaths) return pendingGlobalNpmPaths
+  const npm = npmRootCommand()
+  if (!npm) return Promise.resolve(buildGlobalNpmPaths(undefined))
+  const known = globalNpmPaths.get(npm.key)
+  if (known) return Promise.resolve(known)
+  const asked = pendingGlobalNpmPaths.get(npm.key)
+  if (asked) return asked
 
-  pendingGlobalNpmPaths = new Promise<string | undefined>(resolve => {
+  const pending = new Promise<string | undefined>(resolve => {
     try {
       const child = exec(
-        NPM_ROOT_COMMAND,
-        { encoding: 'utf8', timeout: NPM_ROOT_TIMEOUT_MS },
+        npm.command,
+        { ...npm.options, encoding: 'utf8', timeout: NPM_ROOT_TIMEOUT_MS },
         (err, stdout) => resolve(err ? undefined : stdout),
       )
       // Match execSync's closed stdin: npm never waits on it.
@@ -66,11 +113,13 @@ export function getGlobalNpmPathsAsync(): Promise<string[]> {
   }).then(npmRoot => {
     // A sync call that ran while npm was in flight already filled the cache;
     // keep its array so every caller sees the same one.
-    cachedGlobalNpmPaths ??= buildGlobalNpmPaths(npmRoot)
-    pendingGlobalNpmPaths = null
-    return cachedGlobalNpmPaths
+    const paths = globalNpmPaths.get(npm.key) ?? buildGlobalNpmPaths(npmRoot)
+    globalNpmPaths.set(npm.key, paths)
+    pendingGlobalNpmPaths.delete(npm.key)
+    return paths
   })
-  return pendingGlobalNpmPaths
+  pendingGlobalNpmPaths.set(npm.key, pending)
+  return pending
 }
 
 function buildGlobalNpmPaths(npmRootOutput: string | undefined): string[] {
@@ -193,12 +242,10 @@ export function getApplySeccompBinaryPath(
   }
 
   const local = findLocalApplySeccompPath(seccompBinaryPath)
-  const result =
-    local !== undefined
-      ? local
-      : findGlobalApplySeccompPath(getGlobalNpmPaths())
-  applySeccompPathCache.set(cacheKey, result)
-  return result
+  if (local === undefined)
+    return findGlobalApplySeccompPath(getGlobalNpmPaths())
+  applySeccompPathCache.set(cacheKey, local)
+  return local
 }
 
 /**
@@ -216,12 +263,32 @@ export async function getApplySeccompBinaryPathAsync(
   }
 
   const local = findLocalApplySeccompPath(seccompBinaryPath)
-  const result =
-    local !== undefined
-      ? local
-      : findGlobalApplySeccompPath(await getGlobalNpmPathsAsync())
-  applySeccompPathCache.set(cacheKey, result)
-  return result
+  if (local === undefined) {
+    return findGlobalApplySeccompPath(await getGlobalNpmPathsAsync())
+  }
+  applySeccompPathCache.set(cacheKey, local)
+  return local
+}
+
+/**
+ * Why there is no helper, where the npm that may know of one was not asked, or
+ * had no `node` to answer with, for fear of what a command wrote. Null where
+ * the helper is found, and where there is no npm, or no helper for this
+ * architecture.
+ *
+ * THREAT: without the helper a command can open the host's Unix sockets. A
+ * configuration that lets it write npm must not be what takes the helper away.
+ */
+export function applySeccompRefusal(seccompBinaryPath?: string): string | null {
+  if (getApplySeccompBinaryPath(seccompBinaryPath) !== null) return null
+  const refused = refusedNpm()
+  if (refused === null || getVendorArchitecture() === null) return null
+  return (
+    `apply-seccomp, which blocks Unix sockets, was not found, and npm could ` +
+    `not be asked for it, because a sandboxed command can write ${refused}: ` +
+    `set seccomp.applyPath to it, or network.allowAllUnixSockets to do ` +
+    `without it`
+  )
 }
 
 /**
