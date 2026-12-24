@@ -1633,8 +1633,8 @@ function resolveApplySeccompPrefix(
  *
  * It gives up, and the command starts as it did before, when a relay has
  * exited, when a file cannot be read, and after 0.3 s by `/proc/uptime`,
- * which counts in hundredths (the `1` in front keeps a leading zero from
- * being read as octal).
+ * which counts in hundredths (the `1` in front of those keeps a leading zero
+ * from being read as octal, and adds the same to every reading).
  *
  * INVARIANT: these lines start no program. They run before the seccomp
  * filter is on, so anything found on `PATH` here would run without it. That
@@ -1656,7 +1656,7 @@ const RELAYS_LISTEN = [
   '  done',
   '  [ "$_srt_up" -lt 2 ] || break',
   '  read -r _srt_now _srt_skip 2>/dev/null < /proc/uptime || break',
-  '  _srt_now=1${_srt_now%.*}${_srt_now#*.}',
+  '  _srt_now=$((${_srt_now%.*} * 100 + 1${_srt_now#*.}))',
   '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 30 ] || break',
   'done',
   'unset _srt_since _srt_now _srt_up _srt_counts _srt_kind _srt_skip _srt_inuse _srt_http _srt_socks',

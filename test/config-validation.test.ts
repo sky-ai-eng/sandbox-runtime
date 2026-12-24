@@ -2380,6 +2380,15 @@ describe('Config Validation', () => {
         expect(text).toContain(platform)
       }
     })
+
+    test('allowLocalPorts takes port numbers, nothing else', () => {
+      const r = parse({ allowLocalPorts: [1, 65535] })
+      expect(r.success).toBe(true)
+      if (r.success) expect(r.data.network.allowLocalPorts).toEqual([1, 65535])
+      for (const v of [3000, [0], [65536], [80.5], ['3000'], ['*'], null]) {
+        expect(parse({ allowLocalPorts: v }).success).toBe(false)
+      }
+    })
   })
 
   describe('reading the user profile on Windows is not a setting', () => {

@@ -124,18 +124,23 @@ describe.if(isMacOS)('macOS wrapper', () => {
     )
   })
 
-  it('keeps the IPv4 flag alone for allowLocalBinding without a proxy', () => {
-    const wrapped = wrapCommandWithSandboxMacOS({
-      command: 'true',
-      needsNetworkRestriction: true,
-      allowLocalBinding: true,
-      readConfig: undefined,
-      writeConfig: undefined,
+  for (const local of [
+    { allowLocalBinding: true },
+    { allowLocalPorts: [3000] },
+  ]) {
+    it(`keeps the IPv4 flag alone for ${Object.keys(local)[0]} without a proxy`, () => {
+      const wrapped = wrapCommandWithSandboxMacOS({
+        command: 'true',
+        needsNetworkRestriction: true,
+        ...local,
+        readConfig: undefined,
+        writeConfig: undefined,
+      })
+      expect(wrapped).toContain(
+        'JAVA_TOOL_OPTIONS=-Djava.net.preferIPv4Stack=true',
+      )
     })
-    expect(wrapped).toContain(
-      'JAVA_TOOL_OPTIONS=-Djava.net.preferIPv4Stack=true',
-    )
-  })
+  }
 
   it('omits JAVA_TOOL_OPTIONS when loopback is unreachable anyway', () => {
     const wrapped = wrapCommandWithSandboxMacOS({
