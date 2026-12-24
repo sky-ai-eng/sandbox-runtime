@@ -1,7 +1,19 @@
-import { describe, it, expect, spyOn } from 'bun:test'
+import { describe, it, expect, spyOn, beforeAll, afterAll } from 'bun:test'
+import { spawn } from 'node:child_process'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
+import { connect, createServer as createTcpServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   generateProxyEnvVars,
   CA_TRUST_VARS,
@@ -10,7 +22,8 @@ import * as platform from '../../src/utils/platform.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 import type { SandboxRuntimeConfig } from '../../src/sandbox/sandbox-config.js'
 import { spawnAsync } from '../helpers/spawn.js'
-import { isLinux, isWindows } from '../helpers/platform.js'
+import { whichSync } from '../../src/utils/which.js'
+import { isLinux, isMacOS, isWindows } from '../helpers/platform.js'
 
 describe('generateProxyEnvVars', () => {
   it('sets CLOUDSDK_PROXY_TYPE to http (gcloud rejects "https")', () => {
@@ -100,24 +113,20 @@ describe('generateProxyEnvVars', () => {
   })
 
   describe('NO_PROXY', () => {
-    it('does not exclude .local hostnames from the proxy', () => {
-      // Under network restriction the child has no usable resolver, so a
-      // NO_PROXY match on *.local makes clients attempt direct getaddrinfo()
-      // and fail before any request is sent. .local must go through the
-      // proxy so the parent resolves it (e.g. k8s *.svc.cluster.local).
+    it('names loopback and nothing else', () => {
+      // Under network restriction the child has no usable resolver and no
+      // route but loopback, so a NO_PROXY match on anything else, such as
+      // *.local (e.g. k8s *.svc.cluster.local) or a private address, makes a
+      // client fail before any request is sent.
       const env = generateProxyEnvVars(3128, 1080)
       for (const name of ['NO_PROXY', 'no_proxy']) {
-        const entry = env.find(e => e.startsWith(`${name}=`))
-        expect(entry).toBeDefined()
-        const tokens = entry!.slice(name.length + 1).split(',')
-        expect(tokens).not.toContain('.local')
-        expect(tokens).not.toContain('*.local')
+        expect(env).toContain(`${name}=localhost,127.0.0.1,::1`)
       }
     })
 
-    it.if(isLinux)(
-      'sandboxed curl to a .local hostname reaches the parent proxy',
-      async () => {
+    it.if(isLinux).each(['srt-test.local', '10.9.8.7', '169.254.9.9'])(
+      'sandboxed curl to %s reaches the parent proxy',
+      async host => {
         let proxy: Server | undefined
         const received: string[] = []
         try {
@@ -139,7 +148,7 @@ describe('generateProxyEnvVars', () => {
 
           const config: SandboxRuntimeConfig = {
             network: {
-              allowedDomains: ['srt-test.local'],
+              allowedDomains: [host],
               deniedDomains: [],
               httpProxyPort: proxyPort,
             },
@@ -149,7 +158,7 @@ describe('generateProxyEnvVars', () => {
           expect(SandboxManager.getProxyPort()).toBe(proxyPort)
 
           const wrapped = await SandboxManager.wrapWithSandbox(
-            'curl -s --max-time 5 http://srt-test.local:8080/',
+            `curl -s --max-time 5 http://${host}:8080/`,
           )
           const result = await spawnAsync(wrapped, {
             shell: true,
@@ -159,7 +168,7 @@ describe('generateProxyEnvVars', () => {
 
           expect(result.status).toBe(0)
           // Plain HTTP via proxy → absolute-form request line.
-          expect(received).toContain('http://srt-test.local:8080/')
+          expect(received).toContain(`http://${host}:8080/`)
         } finally {
           await SandboxManager.reset()
           if (proxy) {
@@ -167,6 +176,148 @@ describe('generateProxyEnvVars', () => {
           }
         }
       },
+    )
+  })
+
+  describe('RSYNC_PROXY', () => {
+    const rsyncProxy = (...args: Parameters<typeof generateProxyEnvVars>) =>
+      generateProxyEnvVars(...args).filter(v => v.startsWith('RSYNC_PROXY='))
+
+    it('gives the HTTP proxy its token, with the username as it is', () => {
+      expect(
+        rsyncProxy(3128, 1080, undefined, 'tok', false, 'Zm9v+/8='),
+      ).toEqual(['RSYNC_PROXY=srt.Zm9v+/8=:tok@localhost:3128'])
+    })
+
+    it('is the SOCKS port alone without a token', () => {
+      expect(rsyncProxy(3128, 1080)).toEqual(['RSYNC_PROXY=localhost:1080'])
+    })
+  })
+
+  describe.if(isLinux || isMacOS)('used by a sandboxed command', () => {
+    const REFS = `${'a'.repeat(40)}\trefs/heads/main\n`
+    const RSYNC = isLinux ? whichSync('rsync') : null
+    let dir: string
+    let home: string
+    let origin: Server
+    let originPort: number
+    let rsyncPort: number
+    let rsyncd: ReturnType<typeof spawn> | undefined
+
+    const run = async (command: string) =>
+      spawnAsync(await SandboxManager.wrapWithSandbox(command), {
+        timeout: 15000,
+      })
+
+    beforeAll(async () => {
+      dir = realpathSync(mkdtempSync(join(tmpdir(), 'srt-proxy-env-')))
+      home = join(dir, 'home')
+      mkdirSync(home)
+      // A git remote over the dumb HTTP protocol, which asks for a password.
+      const password = Buffer.from('me:pw').toString('base64')
+      origin = createServer((req, res) => {
+        if (req.headers.authorization !== `Basic ${password}`) {
+          res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="git"' }).end()
+        } else {
+          res.writeHead(200, { 'Content-Type': 'text/plain' }).end(REFS)
+        }
+      })
+      await new Promise<void>(r => origin.listen(0, '127.0.0.1', r))
+      originPort = (origin.address() as AddressInfo).port
+      if (RSYNC) {
+        rsyncPort = await startRsyncDaemon(RSYNC)
+      }
+      await SandboxManager.initialize({
+        network: { allowedDomains: ['127.0.0.1'], deniedDomains: [] },
+        filesystem: { denyRead: [], allowWrite: [home], denyWrite: [] },
+      })
+    }, 30000)
+
+    afterAll(async () => {
+      await SandboxManager.reset()
+      rsyncd?.kill()
+      origin?.close()
+      origin?.closeAllConnections()
+      if (dir) rmSync(dir, { recursive: true, force: true })
+    })
+
+    /** A daemon with one module, `files`, that holds `listed.txt`. */
+    async function startRsyncDaemon(rsync: string): Promise<number> {
+      const probe = createTcpServer()
+      await new Promise<void>(r => probe.listen(0, '127.0.0.1', r))
+      const { port } = probe.address() as AddressInfo
+      await new Promise(r => probe.close(r))
+      mkdirSync(join(dir, 'files'))
+      writeFileSync(join(dir, 'files', 'listed.txt'), 'x')
+      const conf = join(dir, 'rsyncd.conf')
+      writeFileSync(
+        conf,
+        `use chroot = no\nlog file = ${dir}/rsyncd.log\n[files]\npath = ${dir}/files\n`,
+      )
+      // Without a stdin: given a socket there, rsync serves that instead of
+      // the port.
+      rsyncd = spawn(
+        rsync,
+        [
+          '--daemon',
+          '--no-detach',
+          `--config=${conf}`,
+          '--address=127.0.0.1',
+          `--port=${port}`,
+        ],
+        { stdio: 'ignore' },
+      )
+      const deadline = Date.now() + 10000
+      for (;;) {
+        const up = await new Promise<boolean>(resolve => {
+          const sock = connect(port, '127.0.0.1', () => {
+            sock.destroy()
+            resolve(true)
+          })
+          sock.on('error', () => resolve(false))
+        })
+        if (up) return port
+        if (Date.now() > deadline) throw new Error('rsync daemon is not up')
+        await new Promise(r => setTimeout(r, 50))
+      }
+    }
+
+    it('a private address that is not allowed is refused by the proxy, which says why', async () => {
+      const http = await run('curl -sS --max-time 5 http://10.9.8.7/')
+      expect(http.stdout).toContain('Connection blocked by network allowlist')
+      const https = await run('curl -sSv --max-time 5 https://10.9.8.7/')
+      expect(https.status).not.toBe(0)
+      expect(https.stderr).toContain('403 host is not on the allow list')
+    }, 30000)
+
+    it("git's credential helper serves the remote and is not given the proxy's credential", async () => {
+      const store = join(home, '.git-credentials')
+      writeFileSync(store, `http://me:pw@127.0.0.1%3a${originPort}\n`)
+      // The empty entry drops a helper of the host's own system-wide config.
+      writeFileSync(
+        join(home, '.gitconfig'),
+        '[credential]\n\thelper =\n\thelper = store\n',
+      )
+      // The empty lists send git through the proxy to loopback.
+      const r = await run(
+        `HOME=${home} GIT_TERMINAL_PROMPT=0 NO_PROXY= no_proxy= git ls-remote http://127.0.0.1:${originPort}/repo.git`,
+      )
+      expect(r.stdout, r.stderr).toBe(REFS)
+      const stored = readFileSync(store, 'utf8')
+      expect(stored).toContain('me:pw@')
+      expect(stored).not.toContain(SandboxManager.getProxyAuthToken()!)
+    }, 30000)
+
+    it.if(RSYNC !== null)(
+      'rsync lists a daemon through the proxy, and says why another is refused',
+      async () => {
+        const listed = await run(`rsync rsync://127.0.0.1:${rsyncPort}/files/`)
+        expect(listed.stderr).toBe('')
+        expect(listed.stdout).toContain('listed.txt')
+        const refused = await run('rsync rsync://denied.example/files/')
+        expect(refused.stderr).toContain('403 host is not on the allow list')
+      },
+      30000,
     )
   })
 

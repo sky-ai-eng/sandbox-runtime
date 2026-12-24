@@ -14,7 +14,7 @@ Allowed traffic uses two proxies that `srt` runs on the host: an HTTP proxy for 
 | `network.allowLocalBinding`   | boolean                 | `false` | Let the command use local ports directly.                                                                                     |
 | `network.allowLocalPorts`     | number array            | `[]`    | macOS only: `localhost` ports the command may connect to directly.                                                            |
 
-An entry may end in `:port` (`api.example.com:443`, `*.example.com:8443`) to match only that destination port. Without a port, an entry matches any port. IPv6 literals must be bracketed (`[::1]`, `[2001:db8::1]:443`). An unbracketed entry with several colons is rejected.
+An entry may end in `:port` (`api.example.com:443`, `*.example.com:8443`) to match only that destination port. Without a port, an entry matches any port. IPv6 literals must be bracketed (`[::1]`, `[2001:db8::1]:443`). An unbracketed entry with several colons is rejected. A private address, such as `10.0.0.5:8080`, is allowed or refused like any other host.
 
 `deniedDomainReasons` says what is blocked and what to use instead, as in `{"github.com:22": "SSH pushes to GitHub are blocked; use an https:// remote"}`. The reason appears in the `<sandbox_violations>` line when the entry denies a connection. An SSH client on port 22 and a client that authenticates to the proxy (as the `GIT_SSH_COMMAND` that `srt` sets does) both receive it, the second as the status phrase of the `403`. Keep reasons under 400 ASCII characters.
 
