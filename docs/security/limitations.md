@@ -53,6 +53,10 @@ A name listed in `network.allowMachRegister` lets the command stand in for the p
 
 List the narrowest prefix that works, and no name whose callers send it secrets. Names under `com.apple.` and `org.h5l.` cannot be listed. A name of macOS's own that has neither prefix can be, such as `mul-xpc (Apple)_OpenStep`, a spelling service.
 
+## `allowSysctlRead` (macOS)
+
+A sysctl listed in `allowSysctlRead` can describe the whole machine and not only the command: `net.inet.tcp.pcblist_n`, for example, lists the TCP connections of every process.
+
 ## Other processes (macOS)
 
 On macOS, a sandboxed command sees every process's pid, parent, uid, and 16-character name, through `kern.proc.all`, which the profile allows because psutil and other tools list processes with it. It cannot read another process's arguments, environment, path, working directory, or open files. See [Processes](../platforms/macos.md#processes).

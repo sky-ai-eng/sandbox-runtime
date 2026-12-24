@@ -136,6 +136,31 @@ function coversAppleMachNames(entry: string): boolean {
 }
 
 /**
+ * What the sysctls that hold another process's arguments and environment
+ * start with: `kern.procargs` and `kern.procargs2`, each followed by a pid.
+ */
+export const PROCESS_ARGUMENTS_SYSCTL_PREFIX = 'kern.procargs'
+
+/**
+ * The full name of one sysctl. The kernel pastes each part of a name into a C
+ * identifier, so a part holds only letters, digits, and `_`.
+ */
+const sysctlNameSchema = z
+  .string()
+  .refine(
+    name => /^\w+(\.\w+)+$/.test(name),
+    name => ({
+      message: `"${name}" is not the full name of a sysctl, such as "kern.osrevision". Wildcards are not supported.`,
+    }),
+  )
+  .refine(
+    name => !name.startsWith(PROCESS_ARGUMENTS_SYSCTL_PREFIX),
+    name => ({
+      message: `"${name}" cannot be allowed: "kern.procargs" and "kern.procargs2" hold another process's arguments and environment.`,
+    }),
+  )
+
+/**
  * Schema for MITM proxy configuration
  * Allows routing specific domains through an upstream MITM proxy via Unix socket
  */
@@ -1310,6 +1335,14 @@ export const SandboxRuntimeConfigSchema = z
       .boolean()
       .optional()
       .describe('Allow pseudo-terminal (pty) operations (macOS only)'),
+    allowSysctlRead: z
+      .array(sysctlNameSchema)
+      .optional()
+      .describe(
+        'macOS only: sysctls the command may read besides the built-in ones, each by its full name ' +
+          '(e.g., "kern.osrevision"). Wildcards are not supported, and "kern.procargs" and ' +
+          '"kern.procargs2" are rejected. Does not allow writing.',
+      ),
     seccomp: SeccompConfigSchema.optional().describe(
       'Custom seccomp binary paths (Linux only).',
     ),
