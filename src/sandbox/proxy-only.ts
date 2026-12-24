@@ -31,7 +31,10 @@ import {
   type CredentialPlacement,
   type Decider,
 } from './decider-client.js'
-import { matchesDomainPatternWithPort } from './domain-pattern.js'
+import {
+  assertDeniedDomainsMatch,
+  matchesDomainPatternWithPort,
+} from './domain-pattern.js'
 import {
   keepFlushedHeaderBatches,
   writeHeadsAsLatin1,
@@ -226,6 +229,7 @@ export function startProxyOnly(opts: ProxyOnlyOptions): ProxyOnly {
 
   const ready = (async () => {
     const hello = await decider.hello
+    assertDeniedDomainsMatch(hello.deniedDomains)
     allowed = hello.allowedDomains
     denied = hello.deniedDomains
     guard = createResolvedAddressGuard({
