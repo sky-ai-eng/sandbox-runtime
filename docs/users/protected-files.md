@@ -22,10 +22,10 @@ In the working directory itself, each of these names is protected whether or not
 You do not need to add these to `denyWrite`. With `allowWrite: ["."]`, writes to them still fail:
 
 ```bash
-$ srt 'echo "malicious" >> .bashrc'
+$ srt -c 'echo "malicious" >> .bashrc'
 /bin/bash: .bashrc: Operation not permitted
 
-$ srt 'echo "bad" > .git/hooks/pre-commit'
+$ srt -c 'echo "bad" > .git/hooks/pre-commit'
 /bin/bash: .git/hooks/pre-commit: Operation not permitted
 ```
 
