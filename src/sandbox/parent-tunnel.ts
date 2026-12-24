@@ -199,7 +199,8 @@ export function readBeforeClosing(tunnel: Socket): void {
 /**
  * When the rest of a write that was taken in part fails, Bun before 1.5.0
  * closes the descriptor as soon as the callback returns, with an answer the
- * kernel has received still in it.
+ * kernel has received still in it. On macOS it has closed the socket by the time
+ * it reports the error, and the answer can be lost all the same.
  */
 function readWhatHasArrived(tunnel: Socket): void {
   // What a TLS socket has received is not yet in the clear. On Windows, Bun's
