@@ -208,6 +208,18 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
     )
   }, 20_000)
 
+  // `df` is refused vfs.disk-space, and `ifconfig` net.link.addr.
+  it('leaves out reads that programs are refused over and over', async () => {
+    await runDenied('reader', `df /; ifconfig; : > '${outside}/read'`)
+    await until(
+      () => violationsOf('reader').some(l => l.endsWith('/read')),
+      'the denied write that follows the reads',
+    )
+    expect(
+      violationsOf('reader').filter(l => l.includes('system-info')),
+    ).toEqual([])
+  }, 20_000)
+
   it('runs the log of macOS, not one that is first on PATH', async () => {
     const planted = join(outside, 'planted')
     const ran = join(outside, 'planted-log-ran')

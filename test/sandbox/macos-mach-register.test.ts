@@ -1,0 +1,126 @@
+import { afterEach, describe, expect, it } from 'bun:test'
+import { type ChildProcess, spawn } from 'node:child_process'
+import { join } from 'node:path'
+
+import { wrapCommandWithSandboxMacOS } from '../../src/sandbox/macos-sandbox-utils.js'
+import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
+import { isMacOS } from '../helpers/platform.js'
+import { lookUp, NOT_PRIVILEGED, UNKNOWN_SERVICE } from '../helpers/mach.js'
+
+const HELPER = join(import.meta.dir, '..', 'helpers', 'mach.ts')
+const PREFIX = `srt-test.${process.pid}.`
+
+describe.if(isMacOS)('network.allowMachRegister', () => {
+  const running: ChildProcess[] = []
+
+  afterEach(async () => {
+    await Promise.all(running.splice(0).map(stop))
+    await SandboxManager.reset()
+  })
+
+  function stop(child: ChildProcess): Promise<void> {
+    return new Promise(resolve => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve()
+      child.on('exit', () => resolve())
+      child.stdin!.end()
+    })
+  }
+
+  const initialize = (network: {
+    allowMachRegister?: string[]
+    allowMachLookup?: string[]
+  }): Promise<void> =>
+    SandboxManager.initialize({
+      network: { allowedDomains: [], deniedDomains: [], ...network },
+      filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+    })
+
+  /** What the helper's call returns in the sandbox. It keeps running. */
+  async function inSandbox(
+    call: 'register' | 'look-up' | 'sysctl',
+    name: string,
+  ): Promise<{ result: number; child: ChildProcess }> {
+    const child = spawn(
+      await SandboxManager.wrapWithSandbox(
+        `'${process.execPath}' '${HELPER}' ${call} '${name}'`,
+      ),
+      { shell: true, stdio: ['pipe', 'pipe', 'inherit'] },
+    )
+    running.push(child)
+    const result = await new Promise<number>((resolve, reject) => {
+      child.on('error', reject)
+      child.on('exit', code => reject(new Error(`exited ${code} unanswered`)))
+      child.stdout!.once('data', data => resolve(Number(String(data))))
+    })
+    return { result, child }
+  }
+
+  it('refuses every name when it is not set', async () => {
+    await initialize({})
+    expect((await inSandbox('register', `${PREFIX}a`)).result).toBe(
+      NOT_PRIVILEGED,
+    )
+  }, 20_000)
+
+  it('lets a process outside find a listed service, until the command ends', async () => {
+    await initialize({
+      allowMachRegister: [`${PREFIX}exact`, `${PREFIX}many.*`],
+    })
+    for (const name of [`${PREFIX}exact`, `${PREFIX}many.1`]) {
+      expect(lookUp(name)).toBe(UNKNOWN_SERVICE)
+      const { result, child } = await inSandbox('register', name)
+      expect(result).toBe(0)
+      expect(lookUp(name)).toBe(0)
+      await stop(child)
+      expect(lookUp(name)).toBe(UNKNOWN_SERVICE)
+    }
+  }, 20_000)
+
+  it('refuses a name that is not listed', async () => {
+    await initialize({
+      allowMachRegister: [`${PREFIX}exact`, `${PREFIX}many.*`],
+    })
+    for (const name of [`${PREFIX}exact.more`, `${PREFIX}other`]) {
+      expect((await inSandbox('register', name)).result).toBe(NOT_PRIVILEGED)
+    }
+  }, 20_000)
+
+  it('does not let the command look the name up', async () => {
+    const name = `${PREFIX}both`
+    await initialize({ allowMachRegister: [name] })
+    await inSandbox('register', name)
+    expect((await inSandbox('look-up', name)).result).toBe(NOT_PRIVILEGED)
+
+    await Promise.all(running.splice(0).map(stop))
+    await SandboxManager.reset()
+    await initialize({ allowMachRegister: [name], allowMachLookup: [name] })
+    await inSandbox('register', name)
+    expect((await inSandbox('look-up', name)).result).toBe(0)
+  }, 20_000)
+
+  // initialize() does not validate, so `*` gets here from a program that
+  // builds its own configuration. The name is one macOS does not use.
+  it('refuses the names of macOS, whatever is listed', async () => {
+    await initialize({ allowMachRegister: ['*', 'com.apple.*'] })
+    expect((await inSandbox('register', `${PREFIX}any`)).result).toBe(0)
+    expect((await inSandbox('register', `com.apple.${PREFIX}any`)).result).toBe(
+      NOT_PRIVILEGED,
+    )
+  }, 20_000)
+})
+
+describe.if(isMacOS)('the sysctls a macOS command can read', () => {
+  it('include whether the machine is a virtual one', () => {
+    const child = Bun.spawnSync([
+      'sh',
+      '-c',
+      wrapCommandWithSandboxMacOS({
+        command: `'${process.execPath}' '${HELPER}' sysctl kern.hv_vmm_present`,
+        needsNetworkRestriction: true,
+        readConfig: undefined,
+        writeConfig: undefined,
+      }),
+    ])
+    expect(child.stdout.toString().trim()).toBe('0')
+  }, 20_000)
+})

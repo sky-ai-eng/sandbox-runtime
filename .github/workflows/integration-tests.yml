@@ -471,6 +471,20 @@ jobs:
         if: matrix.os == 'macos'
         run: npm run build:macos-session
 
+      # The browser test/sandbox/macos-chromium.test.ts starts. The test skips
+      # where the variable is not set, so a failed download fails the leg.
+      - name: Download headless Chromium (macOS)
+        if: matrix.os == 'macos'
+        env:
+          VERSION: 161.0.8219.4
+          PLATFORM: ${{ matrix.arch == 'arm64' && 'mac-arm64' || 'mac-x64' }}
+          SHA256: ${{ matrix.arch == 'arm64' && 'e83e1a940a6cda44cdc72a07c85da0452997723018761cf560de28cb7d3535c7' || '92462e2436870bcefffb92ddcfc02d3f6132cd121761d48aa97819ba984b321a' }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/chromium.zip" "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/$PLATFORM/chrome-headless-shell-$PLATFORM.zip"
+          echo "$SHA256  $RUNNER_TEMP/chromium.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/chromium.zip" -d "$RUNNER_TEMP"
+          echo "SRT_TEST_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$PLATFORM/chrome-headless-shell" >> "$GITHUB_ENV"
+
       - name: Build project
         if: matrix.os != 'windows'
         run: npm run build

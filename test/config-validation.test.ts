@@ -380,6 +380,44 @@ describe('Config Validation', () => {
     },
   )
 
+  const parseMachRegister = (entry: string) =>
+    SandboxRuntimeConfigSchema.safeParse({
+      network: {
+        allowedDomains: [],
+        deniedDomains: [],
+        allowMachRegister: [entry],
+      },
+      filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+    })
+
+  test.each([
+    'org.chromium.Chromium.MachPortRendezvousServer.*',
+    'com.example.service',
+    'com.applesauce.*',
+    'com.b*',
+  ])('should accept allowMachRegister entry: %s', entry => {
+    expect(parseMachRegister(entry).success).toBe(true)
+  })
+
+  test.each([
+    ['com.*.foo', 'single trailing'],
+    ['com.example.**', 'single trailing'],
+    ['', 'cannot be empty'],
+    ['com.apple.SecurityServer', 'belong to macOS'],
+    ['com.apple.Security*', 'belong to macOS'],
+    ['com.apple.*', 'belong to macOS'],
+    ['com.apple*', 'belong to macOS'],
+    ['com.*', 'belong to macOS'],
+    ['c*', 'belong to macOS'],
+    ['*', 'belong to macOS'],
+  ])('should reject allowMachRegister entry: "%s"', (entry, reason) => {
+    const result = parseMachRegister(entry)
+    expect(result.success).toBe(false)
+    const issue = result.error?.issues[0]
+    expect(issue?.path).toEqual(['network', 'allowMachRegister', 0])
+    expect(issue?.message).toContain(reason)
+  })
+
   test('should use default ripgrep command when not specified', () => {
     const config = {
       network: {

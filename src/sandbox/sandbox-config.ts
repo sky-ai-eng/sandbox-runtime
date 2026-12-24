@@ -108,6 +108,28 @@ const binaryPathSchema = z
     message: 'Binary path must be absolute',
   })
 
+/** A Mach service name, or a prefix of names that ends in one `*`. */
+const machServiceNameSchema = z.string().refine(
+  val => {
+    const prefix = val.endsWith('*') ? val.slice(0, -1) : val
+    return !prefix.includes('*')
+  },
+  {
+    message:
+      'Wildcards are only allowed as a single trailing "*" (e.g., "com.example.*" or "*" for all services).',
+  },
+)
+
+/** What the names of macOS's own Mach services start with. */
+export const APPLE_MACH_NAME_PREFIX = 'com.apple.'
+
+function coversAppleMachNames(entry: string): boolean {
+  if (entry.startsWith(APPLE_MACH_NAME_PREFIX)) return true
+  return (
+    entry.endsWith('*') && APPLE_MACH_NAME_PREFIX.startsWith(entry.slice(0, -1))
+  )
+}
+
 /**
  * Schema for MITM proxy configuration
  * Allows routing specific domains through an upstream MITM proxy via Unix socket
@@ -751,21 +773,28 @@ export const NetworkConfigSchema = z.strictObject({
         'carries traffic past the domain rules. Windows and Linux: ignored.',
     ),
   allowMachLookup: z
-    .array(
-      z.string().refine(
-        val => {
-          const prefix = val.endsWith('*') ? val.slice(0, -1) : val
-          return !prefix.includes('*')
-        },
-        {
-          message:
-            'Wildcards are only allowed as a single trailing "*" (e.g., "com.example.*" or "*" for all services).',
-        },
-      ),
-    )
+    .array(machServiceNameSchema)
     .optional()
     .describe(
       'macOS only: Additional XPC/Mach service names to allow looking up. Supports trailing-wildcard prefix matching (e.g., "2BUA8C4S2C.com.1password.*"). Needed for tools like 1Password CLI, Playwright, or the iOS Simulator that communicate via XPC.',
+    ),
+  allowMachRegister: z
+    .array(
+      machServiceNameSchema
+        .refine(name => name !== '', { message: 'Name cannot be empty' })
+        .refine(name => !coversAppleMachNames(name), {
+          message:
+            `Names under "${APPLE_MACH_NAME_PREFIX}" belong to macOS and cannot be registered, ` +
+            'by name or by a wildcard that covers them (e.g., "com.*" or "*").',
+        }),
+    )
+    .optional()
+    .describe(
+      'macOS only: Mach service names sandboxed commands may register, which lets processes outside the sandbox ' +
+        'find them and send them messages. Supports trailing-wildcard prefix matching. Does not allow looking a name up: ' +
+        'a program whose processes find each other by name, such as Chromium, needs the name in allowMachLookup too. ' +
+        'A command can take a listed name before the program outside the sandbox that uses it, so list the narrowest ' +
+        'prefix that works (e.g., "org.chromium.Chromium.MachPortRendezvousServer.*"). Names under "com.apple." are rejected.',
     ),
   httpProxyPort: z
     .number()

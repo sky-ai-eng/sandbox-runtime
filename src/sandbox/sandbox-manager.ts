@@ -3110,6 +3110,7 @@ async function wrapWithSandboxOnce(
           customConfig?.network?.allowLocalPorts ??
           config?.network?.allowLocalPorts,
         allowMachLookup: getAllowMachLookup(),
+        allowMachRegister: config?.network?.allowMachRegister,
         ignoreViolations: getIgnoreViolations(),
         allowPty,
         allowGitConfig: getAllowGitConfig(customConfig),

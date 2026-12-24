@@ -22,6 +22,8 @@ npm run format
 
 `npm test` runs the suite with [Bun](https://bun.sh).
 
+`test/sandbox/macos-chromium.test.ts` starts a real browser, and skips unless `SRT_TEST_HEADLESS_SHELL` holds the path of a `chrome-headless-shell` executable. CI downloads one. To get one, run `npx playwright install chromium-headless-shell`.
+
 ## Source layout
 
 | Path                           | Holds                                                                                                                            |

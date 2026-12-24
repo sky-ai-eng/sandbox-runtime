@@ -48,7 +48,10 @@ import type {
   FsReadRestrictionConfig,
   FsWriteRestrictionConfig,
 } from './sandbox-schemas.js'
-import type { IgnoreViolationsConfig } from './sandbox-config.js'
+import {
+  APPLE_MACH_NAME_PREFIX,
+  type IgnoreViolationsConfig,
+} from './sandbox-config.js'
 
 export interface MacOSSandboxParams {
   command: string
@@ -75,6 +78,7 @@ export interface MacOSSandboxParams {
   allowLocalBinding?: boolean
   allowLocalPorts?: number[]
   allowMachLookup?: string[]
+  allowMachRegister?: string[]
   readConfig: FsReadRestrictionConfig | undefined
   writeConfig: FsWriteRestrictionConfig | undefined
   /**
@@ -1494,6 +1498,13 @@ function generateWriteRules(
   return rules
 }
 
+/** The filter for a Mach service name, or for a prefix that ends in `*`. */
+function machNameFilter(name: string): string {
+  return name.endsWith('*')
+    ? `(global-name-prefix ${escapePath(name.slice(0, -1))})`
+    : `(global-name ${escapePath(name)})`
+}
+
 /**
  * Generate complete sandbox profile
  */
@@ -1509,6 +1520,7 @@ function generateSandboxProfile({
   allowLocalBinding,
   allowLocalPorts = [],
   allowMachLookup,
+  allowMachRegister,
   allowPty,
   allowGitConfig = false,
   allowGitmodules = false,
@@ -1530,6 +1542,7 @@ function generateSandboxProfile({
   allowLocalBinding?: boolean
   allowLocalPorts?: number[]
   allowMachLookup?: string[]
+  allowMachRegister?: string[]
   allowPty?: boolean
   allowGitConfig?: boolean
   allowGitmodules?: boolean
@@ -1611,11 +1624,24 @@ function generateSandboxProfile({
     ...(allowMachLookup && allowMachLookup.length > 0
       ? [
           '; User-specified XPC/Mach services',
-          ...allowMachLookup.map(name =>
-            name.endsWith('*')
-              ? `(allow mach-lookup (global-name-prefix ${escapePath(name.slice(0, -1))}))`
-              : `(allow mach-lookup (global-name ${escapePath(name)}))`,
+          ...allowMachLookup.map(
+            name => `(allow mach-lookup ${machNameFilter(name)})`,
           ),
+        ]
+      : []),
+    ...(allowMachRegister && allowMachRegister.length > 0
+      ? [
+          '; User-specified Mach services the command may offer',
+          ...allowMachRegister.map(
+            name => `(allow mach-register ${machNameFilter(name)})`,
+          ),
+          // THREAT: a command could otherwise offer a service under the name
+          // of one of macOS's own, for the user's other programs to find. On
+          // macOS 27.0 the login session lets a process register
+          // com.apple.SecurityServer, although the system has a service of
+          // that name. The configuration schema refuses these names, but
+          // initialize() does not run it.
+          `(deny mach-register (global-name-prefix ${escapePath(APPLE_MACH_NAME_PREFIX)}) (with message "${logTag}"))`,
         ]
       : []),
     '',
@@ -1670,6 +1696,9 @@ function generateSandboxProfile({
     '  (sysctl-name "kern.bootargs")',
     '  (sysctl-name "kern.clockrate")',
     '  (sysctl-name "kern.hostname")',
+    // Whether the machine is a virtual one. Chrome ends at startup when the
+    // read is refused.
+    '  (sysctl-name "kern.hv_vmm_present")',
     '  (sysctl-name "kern.maxfiles")',
     '  (sysctl-name "kern.maxfilesperproc")',
     '  (sysctl-name "kern.maxproc")',
@@ -1916,6 +1945,7 @@ export function wrapCommandWithSandboxMacOS(
     allowLocalBinding,
     allowLocalPorts,
     allowMachLookup,
+    allowMachRegister,
     readConfig,
     writeConfig,
     unsetEnvVars,
@@ -1996,6 +2026,7 @@ export function wrapCommandWithSandboxMacOS(
     allowLocalBinding,
     allowLocalPorts,
     allowMachLookup,
+    allowMachRegister,
     allowPty,
     allowGitConfig,
     allowGitmodules,
@@ -2197,8 +2228,13 @@ export function startMacOSSandboxLogMonitor(
     // Always filter out noisey violations. Every process that starts is refused
     // kern.iossupportversion (measured on macOS 27.0) and runs on without it:
     // recorded, a command that starts a hundred would fill the store with them.
+    // The two system-info reads, of a volume's free space and of the hardware
+    // addresses of network interfaces, are refused over and over in the same
+    // way: 122 of the 160 violations one start of headless Chromium recorded.
     if (
       details.includes('sysctl-read kern.iossupportversion') ||
+      details.includes('system-info vfs.disk-space') ||
+      details.includes('system-info net.link.addr') ||
       details.includes('mDNSResponder') ||
       details.includes('mach-lookup com.apple.diagnosticd') ||
       details.includes('mach-lookup com.apple.analyticsd')

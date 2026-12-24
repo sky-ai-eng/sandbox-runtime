@@ -22,6 +22,7 @@ The profile matches glob patterns itself, so a pattern covers files created afte
 - `allowAppleEvents`: `open`, `osascript`, and Apple Events. It removes code-execution isolation.
 - `enableWeakerNetworkIsolation`: access to `com.apple.trustd.agent`, which Go programs need to verify TLS through a MITM proxy.
 - `network.allowUnixSockets`: an allowlist of Unix socket paths. See [Network rules](../users/network.md#unix-sockets).
+- `network.allowMachLookup` and `network.allowMachRegister`: Mach services the command may look up, and names it may register. See [Network rules](../users/network.md#mach-services-macos).
 
 ## Processes
 
@@ -70,6 +71,67 @@ A package without its `vendor/` folder, as some bundlers leave it, has none of t
 ### Other commands
 
 To keep track of a process it starts in the background, a command can record `$!`, check the process with `kill -0 <pid>`, and stop it with `kill <pid>`. `lsof -p <pid>` of its own process and `/usr/bin/time -l` work.
+
+## Chromium, Playwright, and Puppeteer
+
+The processes of a Chromium browser find each other through a Mach service that the browser registers. Without settings for it, the browser ends at startup:
+
+```
+bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer.62041: Permission denied (1100)
+```
+
+Allow the name in both lists:
+
+```json
+{
+  "network": {
+    "allowedDomains": ["example.com"],
+    "deniedDomains": [],
+    "allowMachRegister": ["org.chromium.Chromium.MachPortRendezvousServer.*"],
+    "allowMachLookup": ["org.chromium.Chromium.MachPortRendezvousServer.*"]
+  },
+  "filesystem": {
+    "denyRead": [],
+    "allowWrite": ["."],
+    "denyWrite": []
+  }
+}
+```
+
+This is the name of the headless shell, which Playwright starts by default and Puppeteer starts with `headless: 'shell'`. The name begins with the application's bundle identifier, so another browser or an Electron application has its own, which the error shows. [Limitations](../security/limitations.md#mach-services-macos) says what the setting gives a command.
+
+The browser also has to be started with these options:
+
+- **`--no-sandbox`.** Chromium's own sandbox does not start inside this one. Playwright passes the flag unless `chromiumSandbox` is `true`. Puppeteer needs it in `args`. A page that takes over one of the browser's processes is then held by the rules of `srt`, and not by Chromium's.
+- **The proxy.** Chromium does not read `HTTPS_PROXY`, and without the proxy a page fails with `net::ERR_NAME_NOT_RESOLVED`. With it, a domain that is not allowed fails with `net::ERR_TUNNEL_CONNECTION_FAILED`. For Playwright:
+
+  ```js
+  const { protocol, host, username, password } = new URL(
+    process.env.HTTPS_PROXY,
+  )
+  const browser = await chromium.launch({
+    proxy: { server: `${protocol}//${host}`, username, password },
+  })
+  ```
+
+  For Puppeteer, pass `--proxy-server=${protocol}//${host}` in `args`, and call `page.authenticate({ username, password })`.
+
+- **`pipe: true`, for Puppeteer.** By default Puppeteer connects to the browser on a `localhost` port, which needs `network.allowLocalBinding`.
+
+Two more things a browser test may need:
+
+- **A local server.** A test that starts a server and opens it on `localhost`, such as one with Playwright's `webServer`, needs `network.allowLocalBinding`.
+- **The temporary folder.** `srt` sets `TMPDIR` to `/tmp/claude` and does not create it. If a script that launches the browser fails with `ENOENT` and `mkdtemp '/tmp/claude/`, run `mkdir -p "$TMPDIR"` first.
+
+Playwright can also start the full Chrome for Testing, with `channel: 'chromium'`. It needs more:
+
+- The names `com.google.chrome.for.testing.MachPortRendezvousServer.*` in both lists.
+- `"allowUnixSockets": ["/tmp/claude"]`, and `MAC_CHROMIUM_TMPDIR=/tmp/claude` in the command's environment.
+- `--disable-gpu` in `args`. Without it a screenshot fails with `Unable to capture screenshot`.
+
+Puppeteer's `headless: true` starts the full Chrome too, and does not work in the sandbox: Chrome exits at startup even with these settings. Use `headless: 'shell'`.
+
+Measured on macOS 27.0 (arm64) with Chromium 161, Playwright 1.66.1, and Puppeteer 26.3.0.
 
 ## Violation log
 
