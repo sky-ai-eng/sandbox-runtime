@@ -8,9 +8,16 @@ In the working directory itself, each of these names is protected whether or not
 
 ## Files
 
-- Shell config files: `.bashrc`, `.bash_profile`, `.zshrc`, `.zprofile`, `.profile`
+- Shell config files: `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.zshenv`, `.zshrc`, `.zprofile`, `.zlogin`, `.zlogout`, `.profile`, and the compiled copies zsh runs in place of its own, such as `.zshrc.zwc`
 - Git config files: `.gitconfig`, `.gitmodules`
 - Other sensitive files: `.ripgreprc`, `.mcp.json`
+
+Two more are protected wherever they are, whether or not they exist:
+
+- The config file that the `RIPGREP_CONFIG_PATH` environment variable names. It can name a program for ripgrep to run.
+- The settings file the `srt` command was started with, and `~/.srt-settings.json`. A command that wrote one would set the rules of the next run. A program that calls the library passes its rules itself, so list the file it keeps them in, if any, in `denyWrite`.
+
+If one of these is a symlink, or lies in a folder that is one, the file it leads to is protected. On Linux, a command that may write the folder a link is in can still replace that link.
 
 ## Directories
 
@@ -112,7 +119,16 @@ The scan runs inside the sandbox runtime. It does not need `ripgrep`, and the `r
 
 ## Linux
 
-A protected path that does not exist yet is blocked as well. bubblewrap covers it with a read-only `/dev/null`, or mounts an empty read-only directory at the first missing intermediate component. `cleanupAfterCommand()` removes those host mount points. While a command runs, its mount points are on the host, so a command running beside it in the same directory finds an empty file or directory there. A command that lifts the protection for itself, such as one with a per-call `allowIdeDirectories: true`, cannot create `.vscode/` while another command that keeps it runs. `mkdir` fails with `File exists`, and git reports `untracked working tree files would be overwritten`. See [Write denies on paths that do not exist yet](../platforms/linux.md#write-denies-on-paths-that-do-not-exist-yet).
+A protected path that does not exist yet is blocked as well. bubblewrap covers it with a read-only `/dev/null`, or mounts an empty read-only directory at the first missing intermediate component. `cleanupAfterCommand()` removes those host mount points. While a command runs, its mount points are on the host, so a command running beside it in the same directory finds a socket, an empty file, or an empty directory there. A command that lifts the protection for itself, such as one with a per-call `allowIdeDirectories: true`, cannot create `.vscode/` while another command that keeps it runs. `mkdir` fails with `File exists`, and git reports `untracked working tree files would be overwritten`. See [Write denies on paths that do not exist yet](../platforms/linux.md#write-denies-on-paths-that-do-not-exist-yet).
+
+In the working directory and below it, the mount points of files are sockets, because git does not list a socket. `git status` and `git add -A` see only your own files, in the sandbox and beside it. This has limits:
+
+- The mount points are empty files where the working directory is the home directory or holds it, with bubblewrap older than 0.5.0, and on a file system without sockets or hard links, such as a Windows drive under WSL 2. There, `git status` lists them, and `git add -A` fails in the sandbox with `can only add regular files, symbolic links or git-directories`.
+- `git add -A` fails the same way when a protected file is tracked and missing from the working tree.
+- Where there is no `.claude/`, an empty one is mounted. `git clean -fd` and `git stash -u` warn that they cannot remove it, and exit 1.
+- Outside the sandbox, `git fetch` can warn that it is `unable to access` the `.gitmodules` that a running command has there.
+
+The protection of a file ends for a running command when something outside the sandbox replaces or removes what is at its path: an editor that saves by renaming, or another `srt` that put the mount point there and ends first.
 
 This applies to the names in the working directory, and to the `hooks` and `config` of each repository the scan finds. A repository with no `hooks` directory has an empty file in its place while a command runs. This stops `git init` from being run again there and a hook from being installed.
 
