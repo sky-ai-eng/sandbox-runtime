@@ -57,12 +57,15 @@ describe.if(isLinux && bwrapCanNamespaceNetwork() && has('socat'))(
         binShell = 'bash',
         command = `bash ${connectFirst}`,
         firstOnPath,
+        uptime = '/proc/uptime',
         ...rest
       }: {
         binShell?: string
         command?: string
         /** A directory put first on the PATH the sandbox starts with. */
         firstOnPath?: string
+        /** The file the wait reads the time from. */
+        uptime?: string
         allowAllUnixSockets?: boolean
       } = {},
     ): Promise<{ lines: string[]; ms: number }> {
@@ -80,7 +83,7 @@ describe.if(isLinux && bwrapCanNamespaceNetwork() && has('socat'))(
         ...rest,
       })
       const started = performance.now()
-      const result = spawnSync(wrapped, {
+      const result = spawnSync(wrapped.replace(/\/proc\/uptime/g, uptime), {
         shell: true,
         encoding: 'utf8',
         timeout: 30000,
@@ -112,6 +115,22 @@ describe.if(isLinux && bwrapCanNamespaceNetwork() && has('socat'))(
       it(`waits for the relay on ${port} when it is the later one`, async () => {
         const later = `case "$1" in *:${port},*) sleep 0.15 ;; esac\nexec socat "$@"`
         expect((await run(later)).lines).toEqual(['3128 up', '1080 up'])
+      })
+    }
+
+    for (const binShell of shells) {
+      it(`keeps waiting when the uptime gains a digit, under ${binShell}`, async () => {
+        const uptime = join(dir, 'uptime')
+        writeFileSync(uptime, '99.99 1.00\n')
+        writeFileSync(`${uptime}.next`, '100.00 1.00\n')
+        const later =
+          'case "$1" in *:3128,*)\n' +
+          `  sleep 0.1; mv ${uptime}.next ${uptime}; sleep 0.1 ;;\n` +
+          'esac\nexec socat "$@"'
+        expect((await run(later, { binShell, uptime })).lines).toEqual([
+          '3128 up',
+          '1080 up',
+        ])
       })
     }
 
