@@ -161,7 +161,9 @@ function holdWritesUntilDrained(socket: Duplex, carrier: Duplex): void {
 
 /**
  * A failed write closes a socket with its input unread. That would lose the
- * answer of an upstream that refuses an upload and hangs up.
+ * answer of an upstream that refuses an upload and hangs up. On macOS, Bun
+ * before 1.5.0 has closed the socket by the time it reports the error, and the
+ * answer can be lost all the same.
  */
 function holdWriteErrorUntilRead(tunnel: Socket): void {
   const write = tunnel._write.bind(tunnel)

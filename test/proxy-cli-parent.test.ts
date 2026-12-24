@@ -44,6 +44,12 @@ if (BUN_TOO_OLD)
   console.warn(
     `--parent-proxy tests are skipped: they need Bun 1.4.4 or later, and this is Bun ${Bun.version}`,
   )
+// On macOS an older Bun can lose what a socket has not read when a write on it
+// fails (docs/users/srt-proxy.md).
+const LOSES_UNREAD_INPUT =
+  !process.env.SRT_TEST_PROXY &&
+  process.platform === 'darwin' &&
+  Bun.semver.order(Bun.version, '1.5.0') < 0
 const ARGS = [...ENTRY, '--listen', '127.0.0.1:0', '--decider-fd', '3']
 // Never resolves, so a request that arrives went through the parent.
 const HOST = 'api.invalid'
@@ -497,7 +503,7 @@ describe.skipIf(BUN_TOO_OLD || process.platform === 'win32')(
       expect(await reply).toEndWith('event\r\n')
     })
 
-    test.each(['https', 'http'])(
+    test.each(LOSES_UNREAD_INPUT ? ['https'] : ['https', 'http'])(
       'a refused upload is answered, though the %s parent then hangs up',
       async scheme => {
         const s = await setup({
