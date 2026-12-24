@@ -110,6 +110,9 @@ describe.if(!isWindows)('realPathOf', () => {
       ['a\\b/file-as-a-directory', 'file/'],
       ['a\\b/up-from-shut', '../shut\\/..'],
       ['a\\b/1', 'file'],
+      ['a\\b/link-as-a-directory', '1/'],
+      ['a\\b/links-as-directories', 'link-as-a-directory//'],
+      ['a\\b/in-a-link', '1/.'],
       ['plain/out', '../a/b'],
       ['plain/up-behind-a-link', 'out/../file'],
       ['plain/up-and-in', 'out/../up-and-in/in'],
@@ -126,6 +129,12 @@ describe.if(!isWindows)('realPathOf', () => {
     fs.chmodSync(at('shut\\'), 0o700)
     fs.rmSync(root, { recursive: true, force: true })
   })
+
+  // Links to `link/`, where `link` leads to a file: macOS drops the slash.
+  const SLASH_AFTER_A_LINK = [
+    'a\\b/link-as-a-directory',
+    'a\\b/links-as-directories',
+  ]
 
   const IS = [
     // The name itself, with another file where slashes would lead or none.
@@ -155,6 +164,9 @@ describe.if(!isWindows)('realPathOf', () => {
     ['plain/not-there/..', 'plain'],
     ['plain/./in//', 'plain/in'],
     ['plain/file/', 'plain/file'],
+    ...SLASH_AFTER_A_LINK.filter(() => isMacOS).map(
+      given => [given, 'a\\b/file'] as const,
+    ),
   ] as const
   it.each(IS)('%s is %s', (given, real) => {
     expect(realPathOf(at(given))).toBe(resolve(at(real)))
@@ -169,6 +181,10 @@ describe.if(!isWindows)('realPathOf', () => {
     ['a\\b/up-from-a-file', 'ENOTDIR'],
     ['a\\b/in-a-file', 'ENOTDIR'],
     ['a\\b/file-as-a-directory', 'ENOTDIR'],
+    ['a\\b/in-a-link', 'ENOTDIR'],
+    ...SLASH_AFTER_A_LINK.filter(() => !isMacOS).map(
+      given => [given, 'ENOTDIR'] as const,
+    ),
     ['a\\b/round', 'ELOOP'],
     ['a\\b/round/in', 'ELOOP'],
     ['a\\b/41', 'ELOOP'],
@@ -179,6 +195,11 @@ describe.if(!isWindows)('realPathOf', () => {
   ] as const
   it.each(FAILS)('%s fails with %s', (given, code) => {
     expect(answer(() => realPathOf(at(given)))).toBe(code)
+  })
+
+  it.each(SLASH_AFTER_A_LINK)('%s leads where the kernel leads', given => {
+    const real = answer(() => realPathOf(at(given)))
+    expect(real.startsWith('/') ? fileAt(real) : real).toBe(fileAt(at(given)))
   })
 
   it('gives all of that in Node too', () => {
@@ -495,7 +516,8 @@ describe.if(!isWindows)('property: realPathOf', () => {
           }
         },
       ),
-      { numRuns: 60 },
+      // Shrinking takes minutes, and the time limit then hides what failed.
+      { numRuns: 60, endOnFailure: true, includeErrorInReport: true },
     )
   }, 120_000)
 })

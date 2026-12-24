@@ -111,6 +111,12 @@ export function wayTo(
       )
     }
     onTurn?.(next)
+    // THREAT: macOS drops a slash at the end if a link is before it. With `a`
+    // a link to `b/`, and `b` one to a file, it opens the file at `a`, and a
+    // deny on `a` that stopped here would leave that file open.
+    if (process.platform === 'darwin' && rest.every(left => left === '')) {
+      rest.length = 0
+    }
     const target = textOf(fs.readlinkSync, next)
     if (target.startsWith('/')) real = ''
     rest.unshift(...target.split('/'))

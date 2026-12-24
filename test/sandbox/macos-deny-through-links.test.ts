@@ -291,6 +291,19 @@ describe.if(isMacOS)('macOS: denies through links', () => {
     })
   })
 
+  it('holds for a link to a link, spelled with a slash at its end', () => {
+    const file = join(root, 'file')
+    const entry = join(root, 'entry')
+    writeFileSync(file, 'secret\n')
+    symlinkSync('file', join(root, 'to-file'))
+    symlinkSync('to-file/', entry)
+    expect(run(`cat '${entry}'`)).toBe('secret\n')
+
+    expect(run(`cat '${entry}'`, { denyRead: [entry] })).toBe('')
+    expect(run(`cat '${file}'`, { denyRead: [entry] })).toBe('')
+    expect(canWrite(file, { denyWrite: [entry] })).toBe(false)
+  })
+
   it('keeps an entry that another, through a link, would fold onto', () => {
     // `y/../z` in the place of `z`: five names with the leaf `z` make a group.
     mkdirSync(join(root, 'q', 't'), { recursive: true })
