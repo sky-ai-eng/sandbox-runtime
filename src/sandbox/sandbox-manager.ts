@@ -3134,6 +3134,8 @@ async function wrapWithSandboxOnce(
 
   // Check custom config to allow pseudo-terminal (can be applied dynamically)
   const allowPty = customConfig?.allowPty ?? config?.allowPty
+  const allowSysctlRead =
+    customConfig?.allowSysctlRead ?? config?.allowSysctlRead
   const allowNestedUserNamespaces =
     customConfig?.allowNestedUserNamespaces ?? config?.allowNestedUserNamespaces
 
@@ -3180,6 +3182,7 @@ async function wrapWithSandboxOnce(
         allowMachRegister: config?.network?.allowMachRegister,
         ignoreViolations: getIgnoreViolations(),
         allowPty,
+        allowSysctlRead,
         allowGitConfig: getAllowGitConfig(customConfig),
         allowGitmodules: getAllowGitmodules(customConfig),
         allowIdeDirectories: getAllowIdeDirectories(customConfig),
