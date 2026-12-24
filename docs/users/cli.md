@@ -43,7 +43,7 @@ Each line replaces the whole config and is validated against the same schema. A 
 | `credentials.sigv4`                                                                               | On the next request, if srt started with a `credentials` block. |
 | Everything else                                                                                   | Not changed.                                                    |
 
-The filesystem rules, the credential masks, `network.parentProxy`, and whether TLS is terminated at all are fixed when the command starts.
+The filesystem rules, the credential masks and the hosts each is injected at, `network.parentProxy`, and whether TLS is terminated at all are fixed when the command starts.
 
 On Windows, a line whose file-access set (`filesystem.*` together with `credentials.files`) differs from the one applied at startup is reported only under `SRT_DEBUG`. The ACL grant is session-wide, so the startup set stays in force. The rest of the line is applied as above.
 

@@ -4,6 +4,7 @@ import { quote } from './utils/shell-quote.js'
 import { Command, InvalidArgumentError } from 'commander'
 import { SandboxManager } from './index.js'
 import type { SandboxRuntimeConfig } from './sandbox/sandbox-config.js'
+import { withFixedInjectHosts } from './sandbox/credential-inject-hosts.js'
 import { spawn, type ChildProcess } from 'child_process'
 import { logForDebugging } from './utils/debug.js'
 import { loadConfig, loadConfigFromString } from './utils/config-loader.js'
@@ -503,10 +504,22 @@ async function main(): Promise<void> {
             interrupted.abort(new Error(`interrupted by ${signal}`))
           process.once('SIGINT', interrupt)
           process.once('SIGTERM', interrupt)
+          // What the command started with. Its credentials, and the hosts
+          // each is injected at, are not the control fd's to change.
+          let started: Pick<SandboxRuntimeConfig, 'credentials'> | undefined
           const aboutToSpawn = (): void => {
             interrupted.signal.throwIfAborted()
             process.off('SIGINT', interrupt)
             process.off('SIGTERM', interrupt)
+            const wrappedWith = SandboxManager.getConfig()
+            started = {
+              credentials:
+                wrappedWith?.credentials &&
+                withFixedInjectHosts(
+                  wrappedWith.credentials,
+                  wrappedWith.network.allowedDomains,
+                ),
+            }
           }
 
           // Initialize sandbox with config
@@ -538,7 +551,14 @@ async function main(): Promise<void> {
                 logForDebugging(
                   `Config updated from control fd: ${JSON.stringify(update.config)}`,
                 )
-                SandboxManager.updateConfig(update.config)
+                const { credentials } = started ?? update.config
+                SandboxManager.updateConfig({
+                  ...update.config,
+                  credentials: credentials && {
+                    ...credentials,
+                    sigv4: update.config.credentials?.sigv4,
+                  },
+                })
               } else if (update.kind === 'invalid') {
                 // The caller has to learn its update was dropped, and which
                 // fields made it invalid, whether or not it runs srt with
