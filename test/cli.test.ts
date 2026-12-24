@@ -682,8 +682,9 @@ describe('CLI', () => {
       } finally {
         writeFileSync(join(home, 'done'), '')
       }
-      // What was killed is srt. The command it left ends by itself.
-      while (!existsSync(join(home, 'ended'))) await Bun.sleep(20)
+      // What was killed is srt. On macOS its command ends with it; on Linux
+      // the one it left ends by itself.
+      while (isLinux && !existsSync(join(home, 'ended'))) await Bun.sleep(20)
     })
 
     test('refuses an empty file that is not one bubblewrap makes', () => {
