@@ -8,7 +8,7 @@ In the working directory itself, each of these names is protected whether or not
 
 ## Files
 
-- Shell config files: `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.zshenv`, `.zshrc`, `.zprofile`, `.zlogin`, `.zlogout`, `.profile`
+- Shell config files: `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.zshenv`, `.zshrc`, `.zprofile`, `.zlogin`, `.zlogout`, `.profile`, and the compiled copies zsh runs in place of its own, such as `.zshrc.zwc`
 - Git config files: `.gitconfig`, `.gitmodules`
 - Other sensitive files: `.ripgreprc`, `.mcp.json`
 
@@ -17,7 +17,7 @@ Two more are protected wherever they are, whether or not they exist:
 - The config file that the `RIPGREP_CONFIG_PATH` environment variable names. It can name a program for ripgrep to run.
 - The settings file the `srt` command was started with, and `~/.srt-settings.json`. A command that wrote one would set the rules of the next run. A program that calls the library passes its rules itself, so list the file it keeps them in, if any, in `denyWrite`.
 
-If one of these is a symlink, the file it points to is protected. On Linux, a command that may write the folder the link is in can still replace the link.
+If one of these is a symlink, or lies in a folder that is one, the file it leads to is protected. On Linux, a command that may write the folder a link is in can still replace that link.
 
 ## Directories
 
@@ -29,10 +29,10 @@ If one of these is a symlink, the file it points to is protected. On Linux, a co
 You do not need to add these to `denyWrite`. With `allowWrite: ["."]`, writes to them still fail:
 
 ```bash
-$ srt 'echo "malicious" >> .bashrc'
+$ srt -c 'echo "malicious" >> .bashrc'
 /bin/bash: .bashrc: Operation not permitted
 
-$ srt 'echo "bad" > .git/hooks/pre-commit'
+$ srt -c 'echo "bad" > .git/hooks/pre-commit'
 /bin/bash: .git/hooks/pre-commit: Operation not permitted
 ```
 
@@ -127,7 +127,7 @@ In the working directory and below it, the mount points of files are sockets, be
 - Where there is no `.claude/`, an empty one is mounted. `git clean -fd` and `git stash -u` warn that they cannot remove it, and exit 1.
 - Outside the sandbox, `git fetch` can warn that it is `unable to access` the `.gitmodules` that a running command has there.
 
-If `~/.srt-settings.json` does not exist and a command may write the home directory, the file is there and empty while the command runs. An `srt` started meanwhile without `--settings` refuses to run.
+The protection of a file ends for a running command when something outside the sandbox replaces or removes what is at its path: an editor that saves by renaming, or another `srt` that put the mount point there and ends first.
 
 This applies to the names in the working directory, and to the `hooks` and `config` of each repository the scan finds. A repository with no `hooks` directory has an empty file in its place while a command runs. This stops `git init` from being run again there and a hook from being installed.
 

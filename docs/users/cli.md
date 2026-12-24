@@ -11,7 +11,18 @@ srt --debug curl https://example.com
 
 # With a settings file other than ~/.srt-settings.json
 srt --settings /path/to/srt-settings.json npm install
+
+# A command line for a shell to read, given as one string
+srt -c 'npm ci && npm test'
 ```
+
+`srt`'s own options go before the command. Everything from the command's name on is passed to the command, so `srt git --version` prints git's version. `srt` warns when that includes `--settings` or `--control-fd`, because the command then runs without them. Put `--` before a command that has such an option of its own.
+
+## Exit status
+
+`srt` exits with the command's status. When a signal ends the command, the status is 128 plus the signal's number, as in a shell: 130 for `SIGINT`, 137 for `SIGKILL`, and 143 for `SIGTERM`.
+
+`srt` exits 1 when it does not run the command, or stops it because the [control channel](#the-descriptor) failed.
 
 ## The settings file
 
@@ -19,7 +30,7 @@ srt --settings /path/to/srt-settings.json npm install
 
 With no file at `~/.srt-settings.json`, `srt` runs with built-in defaults: no network access, no writes outside the default write paths, and unrestricted reads.
 
-A settings file that exists but is empty, unreadable, or invalid is an error, and `srt` exits. It does not fall back to the defaults, because that would drop the file's `denyRead`, `allowRead`, and credential rules. The same applies to a file named with `--settings`, which must also exist.
+A settings file that exists but is empty, unreadable, or invalid is an error, and `srt` exits. It does not fall back to the defaults, because that would drop the file's `denyRead`, `allowRead`, and credential rules. The same applies to a file named with `--settings`, which must also exist. On Linux, an empty `~/.srt-settings.json` with mode 0444 counts as no file: bubblewrap makes one there while another `srt` runs a command that may write the home directory.
 
 A key the configuration does not define (see [Configuration](configuration.md)) makes the file invalid, whether it is misspelled or an option from a newer release. The error names each such key with its path, for example `network.allowedDomain: unknown key`.
 

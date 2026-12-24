@@ -1,19 +1,35 @@
-import { afterEach, beforeEach, describe, test, expect } from 'bun:test'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  test,
+  expect,
+} from 'bun:test'
 import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isLinux, isWindows } from './helpers/platform.js'
+import { spawnAsync } from './helpers/spawn.js'
 
 /**
  * Get the path to the CLI entry point
@@ -50,6 +66,18 @@ function runCli(
     stdout: result.stdout,
     stderr: result.stderr,
     status: result.status,
+  }
+}
+
+/** Open a FIFO for writing once a process has it open for reading. */
+async function openForReader(fifo: string): Promise<number> {
+  for (;;) {
+    try {
+      return openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENXIO') throw err
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
   }
 }
 
@@ -110,6 +138,21 @@ describe('CLI', () => {
       expect(result.stdout.trim()).toContain('3')
       expect(result.status).toBe(0)
     })
+
+    test('runs an empty command string, as sh -c does', () => {
+      const result = runCli(['-c', ''])
+      expect(result.stderr).toBe('')
+      expect(result.stdout).toBe('')
+      expect(result.status).toBe(0)
+    })
+
+    test('refuses arguments after the command string, and names them', () => {
+      const extra = ['stray', '--settings', '/nonexistent']
+      const result = runCli(['-c', 'echo should-not-run', ...extra])
+      expect(result.stderr).toContain('stray --settings /nonexistent')
+      expect(result.stdout).toBe('')
+      expect(result.status).toBe(1)
+    })
   })
 
   describe('default mode (positional arguments)', () => {
@@ -151,6 +194,206 @@ describe('CLI', () => {
     })
   })
 
+  describe('options around the command', () => {
+    test("passes on every option after the command's name, srt's own included", () => {
+      const args = ['-d', '-c', 'x', '-s', '/nonexistent', '--version', '--']
+      const result = runCli(['printf', '%s\n', ...args, '--help'])
+      expect(result.stdout.split('\n')).toEqual([...args, '--help', ''])
+      expect(result.stderr).toBe('')
+      expect(result.status).toBe(0)
+    })
+
+    test('reads its own options before the command, with or without --', () => {
+      for (const separator of [[], ['--']]) {
+        const result = runCli(['--debug', ...separator, 'echo', '--debug'])
+        expect(result.stdout).toBe('--debug\n')
+        expect(result.stderr).toContain('[SandboxDebug]')
+      }
+    })
+
+    test('warns when an option that chooses the rules goes to the command', () => {
+      for (const [args, named] of [
+        [['--settings', 'x'], '--settings'],
+        [['a', '--settings=x'], '--settings'],
+        [['--control-fd=3', '--settings=x'], '--settings and --control-fd'],
+      ] as const) {
+        const result = runCli(['echo', ...args])
+        expect(result.stdout).toBe(`${args.join(' ')}\n`)
+        expect(result.stderr).toContain(`Warning: ${named} went to the command`)
+        expect(result.stderr.trim().split('\n')).toHaveLength(1)
+        expect(result.status).toBe(0)
+      }
+    })
+
+    test("does not warn when a -- says the option is the command's", () => {
+      for (const args of [
+        ['--', 'echo', '--settings', 'x'],
+        ['echo', '--', '--settings', 'x'],
+      ]) {
+        // Node, because Bun removes a -- that is the script's first argument.
+        const result = spawnSync('node', [join('dist', 'cli.js'), ...args], {
+          encoding: 'utf-8',
+          env: { ...process.env, HOME: '/tmp/cli-test-nonexistent' },
+        })
+        expect(result.stdout).toContain('--settings x')
+        expect(result.stderr).toBe('')
+      }
+    })
+
+    test('refuses an unknown option before the command', () => {
+      const result = runCli(['--setings', 'x', 'echo', 'should-not-run'])
+      expect(result.stderr).toContain("unknown option '--setings'")
+      expect(result.stdout).toBe('')
+      expect(result.status).toBe(1)
+    })
+
+    test('leaves the options after a subcommand to it', () => {
+      const result = runCli(['proxy', '--version'])
+      expect(result.stdout).toMatch(/^srt-proxy \d/)
+      expect(result.status).toBe(0)
+    })
+  })
+
+  describe('exit status', () => {
+    test("is the command's own", () => {
+      expect(runCli(['-c', 'exit 3']).status).toBe(3)
+    })
+
+    test('is 137 when the command kills itself', () => {
+      expect(runCli(['-c', 'kill -KILL $$']).status).toBe(137)
+    })
+
+    // SIGTERM goes to srt, which passes it on, and SIGINT to the whole process
+    // group, as a terminal sends it. srt cannot pass on a SIGKILL, so that one
+    // goes to the process it started.
+    for (const [signal, status] of [
+      ['SIGTERM', 143],
+      ['SIGINT', 130],
+      ['SIGKILL', 137],
+    ] as const) {
+      test(`is ${status} when ${signal} ends the command`, async () => {
+        const marker = `srt-exit-status-${process.pid}-${signal}`
+        const command = `echo up; sleep 30; : ${marker}`
+        const child = spawn('bun', ['run', getCliPath(), '-c', command], {
+          detached: true,
+        })
+        const exited = once(child, 'exit')
+        await once(child.stdout, 'data')
+        if (signal === 'SIGTERM') {
+          child.kill(signal)
+        } else if (signal === 'SIGINT') {
+          process.kill(-child.pid!, signal)
+        } else {
+          const parent = String(child.pid)
+          spawnSync('pkill', ['-KILL', '-P', parent, '-f', marker])
+        }
+        expect(await exited).toEqual([status, null])
+      }, 20_000)
+    }
+  })
+
+  // srt's process holds the same descriptors as the command, and a request
+  // through the proxies makes the runtime look at its own stdout and stderr.
+  // The two runtimes differ in what that does to them, so both run dist/.
+  describe("a reader slower than the command, after srt's process has served a request", () => {
+    const LINES = 100_000
+    let server: Server
+    let dir: string
+    let request: string
+
+    beforeAll(async () => {
+      server = createServer((_req, res) => res.end('ok'))
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const { port } = server.address() as AddressInfo
+      request = `curl -sf --noproxy '' http://localhost:${port}/ >/dev/null`
+      dir = mkdtempSync(join(tmpdir(), 'srt-cli-slow-reader-'))
+      writeFileSync(
+        join(dir, 'settings.json'),
+        JSON.stringify({
+          network: { allowedDomains: ['localhost'], deniedDomains: [] },
+          filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+        }),
+      )
+    })
+
+    afterAll(() => {
+      server.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+
+    for (const runtime of ['node', 'bun']) {
+      const srt = (...args: string[]): string[] => [
+        runtime,
+        join(process.cwd(), 'dist', 'cli.js'),
+        '-s',
+        join(dir, 'settings.json'),
+        ...args,
+      ]
+
+      test(`gets every line from a pipe over both streams (${runtime})`, async () => {
+        const flood = `seq 1 ${LINES}`
+        const result = await spawnAsync('sh', [
+          '-c',
+          '"$@" 2>&1 | (sleep 1; wc -l)',
+          'sh',
+          ...srt('-c', `${request} && ${flood} && ${flood} >&2`),
+        ])
+        expect(Number(result.stdout)).toBe(2 * LINES)
+      }, 20_000)
+
+      test(`gets every line from a socket, with --debug (${runtime})`, async () => {
+        const [bin, ...args] = srt(
+          '--debug',
+          '-c',
+          `${request} && seq 1 ${LINES}`,
+        )
+        const child = spawn(bin!, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+        const exited = once(child, 'close')
+        child.stderr.resume()
+        await new Promise(resolve => setTimeout(resolve, 1500))
+        let lines = 0
+        child.stdout.on('data', (chunk: Buffer) => {
+          for (const byte of chunk) if (byte === 0x0a) lines++
+        })
+        expect(await exited).toEqual([0, null])
+        expect(lines).toBe(LINES)
+      }, 20_000)
+
+      // Whatever else writes to the caller's pipe would lose output too. The
+      // settings are a FIFO, so srt waits in the middle of its start until
+      // the test writes them.
+      test.if(isLinux)(
+        `leaves the caller's stdout blocking while it starts (${runtime})`,
+        async () => {
+          const settings = join(dir, `settings-${runtime}.fifo`)
+          expect(spawnSync('mkfifo', [settings]).status).toBe(0)
+          const child = spawn(
+            runtime,
+            [
+              join(process.cwd(), 'dist', 'cli.js'),
+              '-s',
+              settings,
+              '-c',
+              'true',
+            ],
+            { stdio: ['ignore', 'pipe', 'ignore'] },
+          )
+          const exited = once(child, 'exit')
+          const writer = await openForReader(settings)
+          const fdinfo = readFileSync(`/proc/${child.pid}/fdinfo/1`, 'utf-8')
+          writeSync(writer, readFileSync(join(dir, 'settings.json')))
+          closeSync(writer)
+
+          const flags = parseInt(/^flags:\s*(\d+)/m.exec(fdinfo)![1]!, 8)
+          expect(flags & constants.O_NONBLOCK).toBe(0)
+          expect(await exited).toEqual([0, null])
+        },
+        20_000,
+      )
+    }
+  })
+
   describe('error handling', () => {
     test('shows error when no command specified', () => {
       const result = runCli([])
@@ -181,6 +424,13 @@ describe('CLI', () => {
       expect(result.stderr).toContain('does not exist')
       expect(result.stderr).toContain('--settings asked for')
       expect(result.stdout).not.toContain('should-not-run')
+    })
+
+    test('refuses to run when --settings is given an empty path', () => {
+      const result = runCli(['--settings', '', 'echo', 'should-not-run'])
+      expect(result.stderr).toContain('--settings was given an empty path')
+      expect(result.stdout).toBe('')
+      expect(result.status).toBe(1)
     })
 
     test('refuses to run when an explicit --settings file fails validation', () => {
@@ -460,14 +710,17 @@ describe('CLI', () => {
       }
     })
 
-    test.each(['SIGHUP', 'SIGTERM'] as const)(
+    test.each([
+      ['SIGHUP', 129],
+      ['SIGTERM', 143],
+    ] as const)(
       'leaves nothing behind on %s, and ends the command',
-      async signal => {
+      async (signal, status) => {
         const { child, exited } = await start()
 
         child.kill(signal)
 
-        expect(await exited).toBe(0)
+        expect(await exited).toBe(status)
         expect(existsSync(byDefault)).toBe(false)
         writeFileSync(join(home, 'done'), '')
         await Bun.sleep(300)
