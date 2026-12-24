@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,6 +15,7 @@ import {
   createViolationLogReader,
   type LoggedDenial,
 } from '../../src/sandbox/macos-violation-log.js'
+import { startMacOSSandboxLogMonitor } from '../../src/sandbox/macos-sandbox-utils.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 import {
   decodeSandboxedCommand,
@@ -122,6 +130,16 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
     }
   }
 
+  // `log stream` reports nothing logged before it attached, and does not say
+  // when it has.
+  async function untilAttached(seen: () => boolean): Promise<void> {
+    for (let i = 0; i < 40 && !seen(); i++) {
+      await runDenied('attached', `: > '${outside}/attached-${i}'`)
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+    expect(seen()).toBe(true)
+  }
+
   beforeAll(async () => {
     outside = realpathSync(mkdtempSync(join(tmpdir(), 'srt-violation-log-')))
     await SandboxManager.initialize(
@@ -132,13 +150,7 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
       undefined,
       true,
     )
-    // `log stream` reports nothing logged before it attached, and does not
-    // say when it has.
-    for (let i = 0; i < 40 && violationsOf('attached').length === 0; i++) {
-      await runDenied('attached', `: > '${outside}/attached-${i}'`)
-      await new Promise(resolve => setTimeout(resolve, 250))
-    }
-    expect(violationsOf('attached')).not.toBeEmpty()
+    await untilAttached(() => violationsOf('attached').length > 0)
   }, 30_000)
 
   afterAll(async () => {
@@ -179,4 +191,48 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
     )
     expect(violationsOf('victim')).toEqual([])
   }, 20_000)
+
+  it('keeps the denial of a command that then starts more processes than the store holds', async () => {
+    await runDenied(
+      'busy',
+      `: > '${outside}/first'; for i in $(seq 1 120); do /usr/bin/true & done; wait`,
+    )
+    // Logged after everything `busy` was denied.
+    await runDenied('after', `: > '${outside}/after'`)
+    await until(
+      () => violationsOf('after').some(l => l.endsWith('/after')),
+      'the denial of the command that ran last',
+    )
+    expect(violationsOf('busy').filter(l => l.endsWith('/first'))).toHaveLength(
+      1,
+    )
+  }, 20_000)
+
+  it('runs the log of macOS, not one that is first on PATH', async () => {
+    const planted = join(outside, 'planted')
+    const ran = join(outside, 'planted-log-ran')
+    mkdirSync(planted)
+    writeFileSync(join(planted, 'log'), `#!/bin/sh\n: > '${ran}'\n`, {
+      mode: 0o755,
+    })
+    const reported: string[] = []
+    const path = process.env.PATH
+    process.env.PATH = `${planted}:${path}`
+    let stop: () => void
+    try {
+      stop = startMacOSSandboxLogMonitor(
+        v => reported.push(v.line),
+        undefined,
+        key => key,
+      )
+    } finally {
+      process.env.PATH = path
+    }
+    try {
+      await untilAttached(() => reported.length > 0)
+    } finally {
+      stop()
+    }
+    expect(existsSync(ran)).toBe(false)
+  }, 30_000)
 })

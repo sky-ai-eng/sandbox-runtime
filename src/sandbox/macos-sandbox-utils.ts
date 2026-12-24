@@ -2173,7 +2173,10 @@ export function startMacOSSandboxLogMonitor(
 ): () => void {
   // Stream and filter kernel logs for all sandbox violations
   // We can't filter by specific logTag since it's dynamic per command
-  const logProcess = spawn('log', [
+  // THREAT: a sandboxed command can write a `log` of its own into a directory
+  // on the caller's PATH, such as node_modules/.bin. Looked up by name, it
+  // would run here, outside the sandbox.
+  const logProcess = spawn('/usr/bin/log', [
     'stream',
     '--predicate',
     `(eventMessage ENDSWITH "${sessionSuffix}")`,
@@ -2191,8 +2194,11 @@ export function startMacOSSandboxLogMonitor(
       }
     }
 
-    // Always filter out noisey violations
+    // Always filter out noisey violations. Every process that starts is refused
+    // kern.iossupportversion (measured on macOS 27.0) and runs on without it:
+    // recorded, a command that starts a hundred would fill the store with them.
     if (
+      details.includes('sysctl-read kern.iossupportversion') ||
       details.includes('mDNSResponder') ||
       details.includes('mach-lookup com.apple.diagnosticd') ||
       details.includes('mach-lookup com.apple.analyticsd')
