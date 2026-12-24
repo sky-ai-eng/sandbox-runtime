@@ -59,7 +59,7 @@ export function realPathOf(p: string): string {
  * way is thrown. POSIX only.
  *
  * `onTurn` is told of each place where the way turns: a link, before it is
- * followed, and a directory that a `..` leaves.
+ * followed, and what a `..` leaves, which stops the way if it is a file.
  */
 export function wayTo(
   folded: string,
@@ -74,6 +74,7 @@ export function wayTo(
   const rest = folded.split('/')
   for (let name = rest.shift(); name !== undefined; name = rest.shift()) {
     if (name === '' || name === '.' || name === '..') {
+      if (name === '..') onTurn?.(real)
       // Only a directory that can be searched has them: ENOTDIR, EACCES.
       try {
         fs.lstatSync(`${real}/.`)
@@ -83,10 +84,7 @@ export function wayTo(
         }
         return { real, rest: [name, ...rest], notThere }
       }
-      if (name === '..') {
-        onTurn?.(real)
-        real = real.slice(0, real.lastIndexOf('/'))
-      }
+      if (name === '..') real = real.slice(0, real.lastIndexOf('/'))
       continue
     }
     const next = `${real}/${name}`

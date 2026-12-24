@@ -304,9 +304,21 @@ describe.if(isMacOS)('macOS: denies through links', () => {
     expect(readFileSync(join(root, 'z'), 'utf8')).toBe('safe')
   })
 
-  it('fails the wrap where it cannot tell what a deny leads to', () => {
+  it('keeps a link that leads nowhere from leading somewhere', () => {
     writeFileSync(join(root, 'file'), '')
+    writeFileSync(join(real, 'x'), 'safe')
     symlinkSync('file/../real', join(root, 'broken'))
+    symlinkSync('loop', join(root, 'loop'))
+    const rules = {
+      denyWrite: [join(root, 'broken', 'x'), join(root, 'loop', 'x')],
+    }
+    run(`cd '${root}'; rm file && mkdir file; ln -sfn real loop`, rules)
+    run(`cd '${root}'; echo evil > broken/x; echo evil > loop/x`, rules)
+    expect(readFileSync(join(real, 'x'), 'utf8')).toBe('safe')
+  })
+
+  it('fails the wrap where it cannot tell what a deny leads to', () => {
+    symlinkSync('n'.repeat(300), join(root, 'broken'))
     const denied = join(root, 'broken', 'x')
     for (const rules of [{ denyRead: [denied] }, { denyWrite: [denied] }]) {
       expect(() => run('true', rules)).toThrow(
@@ -403,6 +415,30 @@ describe.if(isMacOS)('macOS: denies through links', () => {
       },
       20_000,
     )
+
+    it.each(['.git', 'nested/.git'])(
+      'are protected where %s/modules is a link into a directory shut first',
+      git => {
+        const outer = join(root, 'outer')
+        const repository = join(outer, 'in', 'modules', 'a')
+        mkdirSync(join(project, git), { recursive: true })
+        mkdirSync(join(repository, 'hooks'), { recursive: true })
+        writeFileSync(join(repository, 'config'), '')
+        symlinkSync(join(outer, 'in', 'modules'), join(project, git, 'modules'))
+
+        run(`chmod 000 '${outer}'`)
+        run(`chmod 755 '${outer}'; echo x > '${repository}/hooks/x'`)
+        spawnSync('chmod', ['755', outer])
+        expect(existsSync(join(repository, 'hooks', 'x'))).toBe(false)
+      },
+    )
+
+    it('leave the next command working when .git/modules leads nowhere', () => {
+      mkdirSync(join(project, '.git'))
+      writeFileSync(join(project, 'file'), '')
+      run('ln -s ../file/../x .git/modules')
+      expect(run('echo works', {})).toContain('works')
+    })
 
     it.each(['modules/a', 'modules', '.'])(
       "are protected after a command shuts the linked .git's %s",

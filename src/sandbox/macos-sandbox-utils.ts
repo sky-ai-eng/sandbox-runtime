@@ -513,9 +513,10 @@ function followDeny(entry: PathEntry, turns: Set<string>): PathEntry[] {
     way = follow(base, passed)
   } catch (err) {
     const { code } = err as NodeJS.ErrnoException
-    // Nothing is reached through a cycle, for as long as its links stay. And
-    // what macOS keeps from this process it keeps from the command as well.
-    if (code !== 'ELOOP' && code !== 'EPERM') {
+    // Nothing is reached through a cycle, or by the `..` of a file, for as
+    // long as the turns stay. And what macOS keeps from this process it keeps
+    // from the command as well.
+    if (code !== 'ELOOP' && code !== 'ENOTDIR' && code !== 'EPERM') {
       throw new Error(
         `Cannot deny access to ${base}: where it leads cannot be told (${(err as Error).message}).`,
         { cause: err },
@@ -1599,10 +1600,14 @@ function generateWriteRules(
   // are what exists there now, or patterns when that is too much to name;
   // no link is followed there, while one in the working directory itself is,
   // and one on the way to a repository's `modules`.
+  const besideModules: PathEntry[] = []
   const modulesOf = (gitDir: string): string => {
     const modules = path.join(gitDir, 'modules')
-    const entry: PathEntry = { glob: false, path: modules }
-    return followDeny(entry, turns).at(-1)?.path ?? modules
+    const denied = followDeny({ glob: false, path: modules }, turns)
+    // What stands before the last is the link itself, and a directory on the
+    // way that could not be searched.
+    besideModules.push(...denied.slice(0, -1))
+    return denied.at(-1)?.path ?? modules
   }
   const found = foundMandatoryDenies(
     mandatoryDenySearchDepth,
@@ -1627,6 +1632,7 @@ function generateWriteRules(
       ),
       ...macGetMandatoryDenyEntries(...lifted),
     ].flatMap(entry => followDeny(entry, turns)),
+    ...besideModules,
     ...(found
       ? found.entries
       : macGetMandatoryDenyPatterns(...lifted, cwdModules)),
