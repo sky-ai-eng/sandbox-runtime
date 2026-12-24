@@ -1,12 +1,10 @@
 import { createServer, connect, type Server, type Socket } from 'node:net'
 import type { Server as HttpServer } from 'node:http'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
-import { rmSync } from 'node:fs'
-import { unlink } from 'node:fs/promises'
 import { logForDebugging } from '../utils/debug.js'
 import { getPlatform } from '../utils/platform.js'
 import { listenInRange } from './listen-in-range.js'
+import { makeSocketDir, removeSocketDir } from './socket-dirs.js'
 import { closeAfterFlush } from './tls-terminate-proxy.js'
 
 /**
@@ -64,7 +62,7 @@ export interface MuxProxyServer {
   close(): Promise<void>
   /**
    * The part of close() left to a process 'exit' handler, where nothing
-   * awaited runs: remove the backend's unix socket file (Windows has none).
+   * awaited runs: remove the backend's unix socket (Windows has none).
    */
   removeBackendSocketSync(): void
   /** unref() both listeners so they don't keep the event loop alive. */
@@ -72,15 +70,6 @@ export interface MuxProxyServer {
 }
 
 const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 10_000
-
-let backendSeq = 0
-function unixSocketPath(): string {
-  // Keep it short — macOS sun_path is 104 bytes.
-  return join(
-    tmpdir(),
-    `srt-mux-${process.pid}-${(backendSeq++).toString(36)}.sock`,
-  )
-}
 
 /**
  * Single-port proxy front-end that dispatches each connection to either the
@@ -98,8 +87,9 @@ export function createMuxProxyServer(opts: MuxProxyOptions): MuxProxyServer {
     opts.firstByteTimeoutMs ?? DEFAULT_FIRST_BYTE_TIMEOUT_MS
   const isWindows = getPlatform() === 'windows'
 
-  // Where the HTTP backend listens. Exactly one of these is set after
-  // listenHttpBackend() resolves.
+  // Where the HTTP backend listens. Exactly one of the socket path and the
+  // port is set after listenHttpBackend() resolves.
+  let backendSocketDir: string | undefined
   let backendSocketPath: string | undefined
   let backendTcpPort: number | undefined
 
@@ -195,10 +185,8 @@ export function createMuxProxyServer(opts: MuxProxyOptions): MuxProxyServer {
     },
     async listenHttpBackend(): Promise<number | undefined> {
       if (!isWindows) {
-        const path = unixSocketPath()
-        // A prior process with the same PID may have crashed without
-        // unlinking; clear any stale file so listen() doesn't EADDRINUSE.
-        await unlink(path).catch(() => {})
+        backendSocketDir = makeSocketDir('srt-mux-')
+        const path = join(backendSocketDir, 'http.sock')
         await new Promise<void>((resolve, reject) => {
           opts.httpServer.once('error', reject)
           opts.httpServer.listen(path, () => {
@@ -236,18 +224,13 @@ export function createMuxProxyServer(opts: MuxProxyOptions): MuxProxyServer {
       // sandbox-manager.reset() additionally calls forceCloseHttpServer()
       // for closeAllConnections() semantics; double-close is a no-op.
       await new Promise<void>(resolve => opts.httpServer.close(() => resolve()))
-      if (backendSocketPath) {
-        await unlink(backendSocketPath).catch(() => {})
-        backendSocketPath = undefined
-      }
+      if (backendSocketDir) removeSocketDir(backendSocketDir)
+      backendSocketDir = undefined
+      backendSocketPath = undefined
       backendTcpPort = undefined
     },
     removeBackendSocketSync(): void {
-      try {
-        if (backendSocketPath) rmSync(backendSocketPath, { force: true })
-      } catch {
-        // Best effort, as in close().
-      }
+      if (backendSocketDir) removeSocketDir(backendSocketDir)
     },
     unref(): void {
       server.unref()

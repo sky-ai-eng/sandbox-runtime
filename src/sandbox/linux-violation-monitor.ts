@@ -1,10 +1,8 @@
-import { randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Server, type Socket } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { createInterface } from 'node:readline'
 
+import { makeSocketDir, removeSocketDir } from './socket-dirs.js'
 import { logForDebugging } from '../utils/debug.js'
 import type {
   SandboxViolationCallback,
@@ -90,9 +88,8 @@ export function startLinuxSandboxViolationMonitor(
     resolveCommandText,
   } = opts
 
-  // sun_path is 108 bytes; mkdtemp under tmpdir() keeps us well under.
-  const sockDir = mkdtempSync(join(tmpdir(), 'srt-obs-'))
-  const sockPath = join(sockDir, `s${randomBytes(4).toString('hex')}.sock`)
+  const sockDir = makeSocketDir('srt-obs-')
+  const sockPath = join(sockDir, 'obs.sock')
 
   const underPrefix = (p: string, prefix: string): boolean =>
     p === prefix || p.startsWith(prefix.endsWith('/') ? prefix : prefix + '/')
@@ -206,11 +203,7 @@ export function startLinuxSandboxViolationMonitor(
     logForDebugging('[Sandbox Linux Monitor] stopping')
     for (const s of sockets) s.destroy()
     server.close()
-    try {
-      rmSync(sockDir, { recursive: true, force: true })
-    } catch {
-      /* best effort */
-    }
+    removeSocketDir(sockDir)
   }
 
   return {

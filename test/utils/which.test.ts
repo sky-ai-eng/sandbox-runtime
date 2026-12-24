@@ -8,7 +8,7 @@ import { whichSync } from '../../src/utils/which.js'
  * which mocks the which.js module globally. Run with:
  *   bun test test/utils/which.test.ts
  *
- * The Node.js fallback is tested separately in which-node-test.mjs
+ * What it finds under Node.js is tested separately in which-node-test.mjs
  */
 describe('whichSync', () => {
   it('should find existing executables', () => {
@@ -32,17 +32,16 @@ describe('whichSync', () => {
     expect(cat).not.toBeNull()
   })
 
-  it('should be running in Bun environment', () => {
-    // Verify we're in Bun - if this fails, Bun.which won't be used
-    expect(typeof globalThis.Bun).toBe('object')
-    expect(typeof globalThis.Bun.which).toBe('function')
-  })
-
-  it('should return same result as Bun.which directly', () => {
-    // Verify whichSync returns same result as Bun.which
-    // This indirectly confirms Bun.which is being used
-    const whichSyncResult = whichSync('ls')
-    const bunWhichResult = globalThis.Bun.which('ls')
-    expect(whichSyncResult).toBe(bunWhichResult)
+  it('should return same result as Bun.which', () => {
+    for (const name of [
+      'ls',
+      'bash',
+      'bun',
+      '/bin/sh',
+      '/bin',
+      '/nowhere/sh',
+    ]) {
+      expect(whichSync(name)).toBe(globalThis.Bun.which(name))
+    }
   })
 })

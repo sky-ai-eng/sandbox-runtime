@@ -13,7 +13,7 @@ assert.strictEqual(
   'This test must run in Node.js, not Bun',
 )
 
-console.log('Running whichSync Node.js fallback tests...')
+console.log('Running whichSync Node.js tests...')
 
 // Build the project first to get the JS output
 const buildResult = spawnSync('npm', ['run', 'build'], {
@@ -52,7 +52,7 @@ const bashPath = whichSync('bash')
 assert.ok(bashPath !== null, 'whichSync should find bash')
 console.log('✓ Found bash at:', bashPath)
 
-// Test 4: Verify spawnSync is being used (by checking behavior matches which command)
+// Test 4: Should answer as the which command does
 const whichResult = spawnSync('which', ['ls'], { encoding: 'utf8' })
 const expectedPath = whichResult.stdout.trim()
 assert.strictEqual(
@@ -62,4 +62,4 @@ assert.strictEqual(
 )
 console.log('✓ Output matches which command')
 
-console.log('\n✅ All Node.js fallback tests passed!')
+console.log('\n✅ All Node.js tests passed!')
