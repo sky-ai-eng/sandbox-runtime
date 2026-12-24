@@ -311,17 +311,22 @@ describe('detectSigv4 classification', () => {
     }
   })
 
-  test('presigned: no Authorization, signature in the query', () => {
-    const target =
-      '/key?X-Amz-Algorithm=AWS4-HMAC-SHA256' +
-      `&X-Amz-Credential=${encodeURIComponent(`${AKID}/20150830/us-east-1/s3/aws4_request`)}` +
-      '&X-Amz-Date=20150830T123600Z&X-Amz-Expires=3600' +
-      '&X-Amz-SignedHeaders=host&X-Amz-Signature=ff00'
-    expect(detectSigv4({}, target)).toEqual({
-      kind: 'presigned',
-      accessKeyId: AKID,
+  for (const [algorithm, scope] of [
+    ['AWS4-HMAC-SHA256', '20150830/us-east-1/s3/aws4_request'],
+    ['AWS4-ECDSA-P256-SHA256', '20150830/s3/aws4_request'],
+  ]) {
+    test(`presigned ${algorithm}: no Authorization, signature in the query`, () => {
+      const target =
+        `/key?X-Amz-Algorithm=${algorithm}` +
+        `&X-Amz-Credential=${encodeURIComponent(`${AKID}/${scope}`)}` +
+        '&X-Amz-Date=20150830T123600Z&X-Amz-Expires=3600' +
+        '&X-Amz-SignedHeaders=host&X-Amz-Signature=ff00'
+      expect(detectSigv4({}, target)).toEqual({
+        kind: 'presigned',
+        accessKeyId: AKID,
+      })
     })
-  })
+  }
 
   test('sigv4a: AWS4-ECDSA-P256-SHA256 Authorization', () => {
     const auth =

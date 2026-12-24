@@ -646,15 +646,15 @@ export const Sigv4ConfigSchema = z
       .optional()
       .describe(
         'Policy for presigned URLs (X-Amz-Algorithm/X-Amz-Signature in ' +
-          'the query, no Authorization header): the signature lives in ' +
-          'the URL itself. Default "deny".',
+          'the query, no Authorization header), SigV4 or SigV4A: the ' +
+          'signature lives in the URL itself. Default "deny".',
       ),
     sigv4a: sigv4PolicySchema
       .optional()
       .describe(
         'Policy for SigV4A (AWS4-ECDSA-P256-SHA256) asymmetric ' +
-          'signatures: there is no shared-key HMAC to recompute. ' +
-          'Default "deny".',
+          'signatures in the Authorization header: there is no ' +
+          'shared-key HMAC to recompute. Default "deny".',
       ),
   })
   .strict()
