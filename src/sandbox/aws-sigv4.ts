@@ -32,11 +32,12 @@ export const UNSIGNED_PAYLOAD = 'UNSIGNED-PAYLOAD'
  * - `streaming`: `x-amz-content-sha256` declares an aws-chunked payload
  *   (`STREAMING-*`) whose chunk signatures chain off the seed signature —
  *   re-signing would require rewriting the body's per-chunk signatures.
- * - `presigned`: the signature lives in the query (`X-Amz-Algorithm` /
- *   `X-Amz-Signature`) — re-signing would rewrite the URL itself. Applies
- *   whenever the Authorization header does not itself classify: a non-AWS
- *   Authorization value (e.g. `Basic ...`) must not exempt the query, or
- *   adding a junk header would bypass the presigned policy.
+ * - `presigned`: the signature, SigV4 or SigV4A, lives in the query
+ *   (`X-Amz-Algorithm` / `X-Amz-Signature`) — re-signing would rewrite the
+ *   URL itself. Applies whenever the Authorization header does not itself
+ *   classify: a non-AWS Authorization value (e.g. `Basic ...`) must not
+ *   exempt the query, or adding a junk header would bypass the presigned
+ *   policy.
  * - `sigv4a`: Authorization is `AWS4-ECDSA-P256-SHA256 ...` — asymmetric
  *   signing keyed off the secret via ECDSA; there is no shared-key HMAC to
  *   recompute without the client's derived private key.
@@ -88,7 +89,10 @@ export function detectSigv4(
   const q = requestTarget.indexOf('?')
   if (q === -1) return null
   const params = new URLSearchParams(requestTarget.slice(q + 1))
-  if (params.get('X-Amz-Algorithm') !== SIGV4_ALGORITHM) return null
+  const algorithm = params.get('X-Amz-Algorithm')
+  if (algorithm !== SIGV4_ALGORITHM && algorithm !== SIGV4A_ALGORITHM) {
+    return null
+  }
   if (!params.has('X-Amz-Signature')) return null
   const credential = params.get('X-Amz-Credential')
   if (!credential) return null

@@ -1655,6 +1655,36 @@ describe('Config Validation', () => {
       }
     })
 
+    test('rejects two mask entries for one variable or file, naming the entry', () => {
+      const parse = (second: 'mask' | 'deny') =>
+        SandboxRuntimeConfigSchema.safeParse({
+          ...base,
+          credentials: {
+            envVars: [
+              { name: 'LOGIN', mode: 'mask', extract: 'password=(\\w+)' },
+              { name: 'LOGIN', mode: second },
+            ],
+            files: [
+              { path: '~/.netrc', mode: second },
+              { path: '~/.netrc', mode: 'mask' },
+            ],
+            allowPlaintextInject: true,
+          },
+        })
+      expect(parse('mask').error?.issues).toMatchObject([
+        {
+          path: ['credentials', 'envVars', 1, 'name'],
+          message: expect.stringContaining('"LOGIN" already has a "mask"'),
+        },
+        {
+          path: ['credentials', 'files', 1, 'path'],
+          message: expect.stringContaining('"~/.netrc" already has a "mask"'),
+        },
+      ])
+      // A "deny" beside a mask shows nothing the mask hides.
+      expect(parse('deny').success).toBe(true)
+    })
+
     test('allowPlaintextInject permits mask without tlsTerminate', () => {
       const result = SandboxRuntimeConfigSchema.safeParse({
         ...base,

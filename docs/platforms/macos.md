@@ -12,7 +12,7 @@ The profile allows connections only to the localhost port where the proxies list
 
 ## Paths
 
-The profile matches glob patterns itself, so a pattern covers files created after the command starts. See [Filesystem rules](../users/filesystem.md#macos).
+The profile matches glob patterns itself, so a pattern covers files created after the command starts. A deny also holds where a symbolic link on its path leads. See [Filesystem rules](../users/filesystem.md#macos).
 
 ## macOS-only options
 

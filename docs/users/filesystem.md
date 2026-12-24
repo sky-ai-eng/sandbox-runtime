@@ -59,6 +59,19 @@ Examples:
 
 On macOS, a `denyWrite` pattern also keeps in place each directory it runs through. With `denyWrite: ["packages/*/dist"]`, a directory directly in `packages/` cannot be renamed, removed, or created, so a command cannot move a `dist` out of the pattern, write to it, and move it back. Files in `packages/` are not affected. The directories a `**` spans are left movable: with `denyWrite: ["src/**/secrets"]`, a directory in `src/` can be renamed, or moved to an allowed write path outside `src/`, where the `secrets` in it is not denied.
 
+#### Denies through symbolic links on macOS
+
+A `denyRead` or `denyWrite` entry whose path goes through a symbolic link also denies the path it leads to, whether or not anything is there yet. `/tmp`, `/var`, and `/etc` are such links on every Mac: `/tmp/secret` denies `/private/tmp/secret`.
+
+- A command cannot remove, rename, or replace a link on the way to either entry, or change the permissions of a directory above that link. Both fail with `Operation not permitted`.
+- A command cannot create a directory that is missing on the way to a `denyWrite` entry. With `denyWrite: ["build/secret"]` and no `build`, `mkdir build` fails with `Operation not permitted`.
+- Where a directory of your own on the way cannot be searched (`chmod 000`), the sandbox cannot see what is in it, and denies that directory whole.
+- Where the sandbox cannot tell what an entry leads to, such as a link to a name that is too long, no command starts. The error begins with `Cannot deny access to` and names the path.
+- An entry that is a link to `/`, or to something in `/dev`, denies only the link.
+- Of a pattern, only the part before its first wildcard is followed. With `denyWrite: ["packages/*/secret"]` and `packages/a` a link to another writable directory, the `secret` in that directory is not denied. Name the directory in an entry of its own.
+- Links are followed when the command is wrapped. A link that something outside the sandbox changes while the command runs is not followed again.
+- An `allowWrite` entry allows the path a link leads to only for a path under `/tmp` or `/var` that exists when the command is wrapped. Write `/private/tmp/new` to allow one that does not exist yet.
+
 ### Linux
 
 bubblewrap binds concrete paths, so glob support is narrower than on macOS.

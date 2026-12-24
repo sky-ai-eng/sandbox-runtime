@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -576,7 +577,7 @@ describe.if(isLinux)('Deny binds under a read-only denied directory', () => {
           `chmod u+w ${absent}; echo pwned > ${absent}`,
         )
 
-        expect(readFileSync(absent, 'utf8')).toBe('')
+        expect(lstatSync(absent).size).toBe(0)
       },
     )
 
@@ -1239,7 +1240,7 @@ describe.if(isLinux)('Deny binds under a read-only denied directory', () => {
           const result = run(await wrapHere([ABSENT], [AREA], [SUB], attempt()))
 
           expect(result.stdout).toBe('BOOTED\n{}\n')
-          expect(readFileSync(ABSENT, 'utf8')).toBe('')
+          expect(lstatSync(ABSENT).size).toBe(0)
           cleanupBwrapMountPoints()
           expect(readdirSync(SUB).sort()).toEqual(['new', 'settings.json'])
         },
@@ -1351,7 +1352,7 @@ describe.if(isLinux)('Deny binds under a read-only denied directory', () => {
           expect(readdirSync(SUB).sort()).toEqual(
             covered ? ['settings.json'] : ['.secret', 'new', 'settings.json'],
           )
-          if (!covered) expect(readFileSync(absent, 'utf8')).toBe('')
+          if (!covered) expect(lstatSync(absent).size).toBe(0)
           SandboxManager.cleanupAfterCommand()
           expect(existsSync(absent)).toBe(false)
         }

@@ -310,7 +310,9 @@ const extractPatternSchema = z.string().superRefine((val, ctx) => {
  *   or (with `maskClaims`) no named claim matches in any verified token,
  *   behaviour is governed by `onExtractNoMatch` — same as a non-matching
  *   `extract` (default `"warn"`: stderr warning, file left readable
- *   as-is).
+ *   as-is). The same holds when an explicit `extract` captures a candidate
+ *   that is no such token beside one that is; `"warn"` then leaves only
+ *   that candidate readable.
  *
  * `maskDuplicates: true` (only meaningful with `extract` or `decode`)
  * additionally replaces every verbatim occurrence of each masked value
@@ -321,6 +323,10 @@ const extractPatternSchema = z.string().superRefine((val, ctx) => {
  * high-entropy secrets. Composed with `decode`, only captures that passed
  * verification are scanned — a duplicate is the same value and reuses the
  * verified capture's fake without re-verification.
+ *
+ * A directory, or a file that is not UTF-8 text, cannot be masked. With
+ * `extract` or `decode`, `onExtractNoMatch` decides, as for a pattern that
+ * matches nothing; without them, the path is denied, with a stderr warning.
  *
  * On macOS, SBPL cannot redirect reads, so `mode: "mask"` (with or without
  * `extract`/`decode`) currently degrades to `mode: "deny"` (the file is
@@ -364,11 +370,12 @@ export const CredentialFileConfigSchema = z.strictObject({
     .enum(['warn', 'deny', 'error'])
     .optional()
     .describe(
-      'What to do when extract matches nothing (or, with decode, no ' +
-        'candidate verifies): "warn" (default — stderr warning, file left ' +
-        'readable), "deny" (degrade to mode "deny" — file unreadable), or ' +
-        '"error" (throw at wrap time). Only meaningful with mode "mask" ' +
-        'and extract or decode set.',
+      'What to do when extract matches nothing (or, with decode, ' +
+        'something that does not verify), or the path is a directory or not UTF-8 ' +
+        'text: "warn" (default — stderr warning, file left readable), ' +
+        '"deny" (degrade to mode "deny" — file unreadable), or "error" ' +
+        '(throw at wrap time). Only meaningful with mode "mask" and ' +
+        'extract or decode set.',
     ),
   decode: z
     .enum(['jwt'])
@@ -485,10 +492,11 @@ export const CredentialFileConfigSchema = z.strictObject({
  * working. The proxy substitutes both the whole rebuilt token (sent as a
  * bearer credential) and each claim sentinel (extracted and sent alone).
  *
- * If the variable is set but its value does not verify as a JWT — or, with
- * `maskClaims`, no named claim is present as a string — nothing was masked:
- * the entry currently fails open — the real value stays in the sandbox
- * environment and a loud stderr warning names the variable.
+ * If the variable's value does not verify as a JWT — or, with
+ * `maskClaims`, no named claim is present as a string — and `extract` is
+ * set, each JWT the pattern captures is masked the same way. If nothing was
+ * masked, or the pattern captured something that is no such JWT,
+ * `onExtractNoMatch` decides (default `"warn"`, which keeps what was masked).
  */
 export const CredentialEnvVarConfigSchema = z.strictObject({
   name: envVarNameSchema.describe('Environment variable name'),
@@ -505,7 +513,8 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
         'is "mask"; accepted but ignored for "deny".',
     ),
   /**
-   * What to do when `extract` matches nothing in the value at runtime.
+   * What to do when `extract` matches nothing in the value at runtime —
+   * or, with `decode`, when nothing verifies as a JWT.
    *
    * - `"warn"` (default): emit a stderr warning and let the variable pass
    *   through unmasked inside the sandbox (fail-open). A non-matching
@@ -519,17 +528,19 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
    * - `"error"`: throw at wrap time so nothing runs until the operator
    *   fixes the regex.
    *
-   * Only meaningful when `mode` is `"mask"` and `extract` is set;
-   * accepted but ignored otherwise.
+   * Only meaningful when `mode` is `"mask"` and `extract` or `decode` is
+   * set; accepted but ignored otherwise.
    */
   onExtractNoMatch: z
     .enum(['warn', 'deny', 'error'])
     .optional()
     .describe(
-      'What to do when extract matches nothing: "warn" (default — stderr ' +
-        'warning, variable passes through unmasked), "deny" (variable ' +
-        'unset inside the sandbox), or "error" (throw at wrap time). Only ' +
-        'meaningful with mode "mask" and extract set.',
+      'What to do when extract matches nothing (or, with decode, ' +
+        'something that does not verify): "warn" (default — stderr warning, ' +
+        'what is not masked passes through), "deny" (variable unset inside ' +
+        'the sandbox), or ' +
+        '"error" (throw at wrap time). Only meaningful with mode "mask" ' +
+        'and extract or decode set.',
     ),
   decode: z
     .enum(['jwt'])
@@ -539,9 +550,10 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
         'value is verified to actually be a JWT and replaced with a ' +
         'structurally valid fake JWT so client-side token parsing keeps ' +
         'working; the proxy swaps the whole fake token on egress. If the ' +
-        'value does not verify, the variable is left unmasked with a ' +
-        'stderr warning (fail-open). Only meaningful when mode is "mask"; ' +
-        'accepted but ignored for "deny".',
+        'value does not verify, each JWT that extract captures is masked ' +
+        'instead. If nothing verifies, behaviour is governed by ' +
+        'onExtractNoMatch (default "warn"). Only meaningful when mode is ' +
+        '"mask"; accepted but ignored for "deny".',
     ),
   /**
    * Names of top-level payload claims to mask inside the decoded value —
@@ -555,9 +567,8 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
    * preserved verbatim, so a tool that decodes the token and reads a
    * non-secret claim (issuer, audience, user id) keeps working while the
    * secret claim is protected. A named claim that is absent or non-string
-   * is skipped. If no named claim matches, nothing was masked and the
-   * entry fails open with a stderr warning — same path as a value that
-   * does not verify as a JWT.
+   * is skipped. If no named claim matches, nothing was masked — same path
+   * as a value that does not verify as a JWT.
    *
    * Requires `decode` (there is no payload to look inside otherwise); an
    * explicitly empty list is rejected — see the superRefine below.
@@ -570,9 +581,9 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
         'value, instead of replacing the whole token. Each named claim ' +
         'present with a string value gets its own sentinel; all other ' +
         'claims are preserved so claim-reading clients keep working. ' +
-        'Requires decode. If no named claim matches, the variable is left ' +
-        'unmasked with a stderr warning (fail-open). Only meaningful when ' +
-        'mode is "mask"; accepted but ignored for "deny".',
+        'Requires decode. If no named claim matches, behaviour is governed ' +
+        'by onExtractNoMatch (default "warn"). Only meaningful when mode ' +
+        'is "mask"; accepted but ignored for "deny".',
     ),
   injectHosts: z
     .array(domainPatternSchema)
@@ -580,8 +591,10 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
     .describe(
       'Optional narrowing of where the proxy substitutes this credential. ' +
         'If unset, defaults to network.allowedDomains — the credential is ' +
-        'injected at every reachable host. Only meaningful when mode is ' +
-        '"mask"; accepted but ignored for "deny".',
+        'injected at every reachable host — except the secret access key ' +
+        'of an AWS pair, which is then used only to re-sign requests. ' +
+        'Only meaningful when mode is "mask"; accepted but ignored for ' +
+        '"deny".',
     ),
 })
 
@@ -608,6 +621,10 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
  * substitution gate is the access-key-id entry's `injectHosts` (defaulting
  * to network.allowedDomains); the secret/session-token entries' own
  * injectHosts are not consulted for re-signing.
+ *
+ * The secret itself is never sent anywhere unless its entry sets
+ * `injectHosts`: then the proxy sends the real key, in plain text, to those
+ * hosts wherever a command puts its sentinel in a request.
  */
 export const AwsPairConfigSchema = z
   .object({
@@ -664,15 +681,15 @@ export const Sigv4ConfigSchema = z
       .optional()
       .describe(
         'Policy for presigned URLs (X-Amz-Algorithm/X-Amz-Signature in ' +
-          'the query, no Authorization header): the signature lives in ' +
-          'the URL itself. Default "deny".',
+          'the query, no Authorization header), SigV4 or SigV4A: the ' +
+          'signature lives in the URL itself. Default "deny".',
       ),
     sigv4a: sigv4PolicySchema
       .optional()
       .describe(
         'Policy for SigV4A (AWS4-ECDSA-P256-SHA256) asymmetric ' +
-          'signatures: there is no shared-key HMAC to recompute. ' +
-          'Default "deny".',
+          'signatures in the Authorization header: there is no ' +
+          'shared-key HMAC to recompute. Default "deny".',
       ),
   })
   .strict()
@@ -691,11 +708,17 @@ export const CredentialsConfigSchema = z
     files: z
       .array(CredentialFileConfigSchema)
       .optional()
-      .describe('Credential files or directories to protect'),
+      .describe(
+        'Credential files or directories to protect. One "mask" entry at ' +
+          'most for each file.',
+      ),
     envVars: z
       .array(CredentialEnvVarConfigSchema)
       .optional()
-      .describe('Environment variables to protect'),
+      .describe(
+        'Environment variables to protect. One "mask" entry at most for ' +
+          'each variable.',
+      ),
     allowPlaintextInject: z
       .boolean()
       .optional()
@@ -936,7 +959,10 @@ export const NetworkConfigSchema = z.strictObject({
         .string()
         .min(1)
         .optional()
-        .describe('Path to the PEM-encoded private key for caCertPath.'),
+        .describe(
+          'Path to the PEM-encoded private key for caCertPath. Sandboxed ' +
+            'commands cannot read it.',
+        ),
       excludeDomains: z
         .array(domainPatternSchema)
         .optional()
@@ -1505,8 +1531,37 @@ export const SandboxRuntimeConfigSchema = z
         })
       }
     }
+    // Only one mask applies to a variable or a file, so a second entry would
+    // leave what the other one masks readable. The wrap checks again, by
+    // what each path really names.
+    const checkOnlyMask = (
+      seen: Set<string>,
+      source: string,
+      path: (string | number)[],
+    ) => {
+      if (seen.has(source)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path,
+          message:
+            `"${source}" already has a "mask" entry, and only one can ` +
+            `apply. Mask all of it in one entry.`,
+        })
+      }
+      seen.add(source)
+    }
+    const maskedVars = new Set<string>()
+    const maskedFiles = new Set<string>()
     for (const [idx, v] of (creds.envVars ?? []).entries()) {
       checkMaskedEntry(v, ['credentials', 'envVars', idx])
+      if (v.mode === 'mask') {
+        checkOnlyMask(maskedVars, v.name, [
+          'credentials',
+          'envVars',
+          idx,
+          'name',
+        ])
+      }
       // maskClaims names fields inside a decoded payload; without decode
       // there is no payload to look inside — reject the contradiction
       // loudly rather than silently masking nothing.
@@ -1535,6 +1590,14 @@ export const SandboxRuntimeConfigSchema = z
     }
     for (const [idx, f] of (creds.files ?? []).entries()) {
       checkMaskedEntry(f, ['credentials', 'files', idx])
+      if (f.mode === 'mask') {
+        checkOnlyMask(maskedFiles, f.path, [
+          'credentials',
+          'files',
+          idx,
+          'path',
+        ])
+      }
       // maskClaims names fields inside a decoded payload; without decode
       // there is no payload to look inside — reject the contradiction
       // loudly rather than silently masking nothing.

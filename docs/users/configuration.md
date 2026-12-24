@@ -8,7 +8,7 @@ srt --settings /path/to/srt-settings.json <command>
 
 A program that embeds the library passes the same structure to `SandboxManager.initialize()` as a `SandboxRuntimeConfig`. See [Using the library](library.md).
 
-Every object in the configuration accepts only the keys the library's `SandboxRuntimeConfig` type defines, except `windows`, which ignores keys it does not know. Any other key fails validation, so a misspelled key or an option from a newer release is an error instead of being ignored. `network.deniedDomainReasons` and `ignoreViolations` are maps, and their keys are yours to choose. `srt` validates the settings file and each `--control-fd` line. `SandboxManager.initialize()` does not run this validation, so a program that builds its config at run time checks it with `SandboxRuntimeConfigSchema.safeParse()`.
+Every object in the configuration accepts only the keys the library's `SandboxRuntimeConfig` type defines, except `windows`, which ignores keys it does not know. Any other key fails validation, so a misspelled key or an option from a newer release is an error instead of being ignored. `network.deniedDomainReasons` and `ignoreViolations` are maps, and their keys are yours to choose. `srt` validates the settings file and each `--control-fd` line. `SandboxManager.initialize()` does not run this validation, beyond refusing a `network.deniedDomains` entry no host can match, so a program that builds its config at run time checks it with `SandboxRuntimeConfigSchema.safeParse()`.
 
 ## Example
 
@@ -91,3 +91,9 @@ Without it, `open`, `osascript`, and anything that scripts other apps fail with 
 ### `credentials`
 
 Each entry in `credentials.envVars` and `credentials.files` has a `mode`: `"deny"` withholds the value, and `"mask"` substitutes a sentinel that the proxy swaps for the real value on egress to the entry's `injectHosts` (default: `network.allowedDomains`). Masking requires `network.tlsTerminate` unless `credentials.allowPlaintextInject` opts out. macOS denies a masked file instead of masking it.
+
+- **One mask per variable or file:** two `"mask"` entries for one are refused. Capture everything to mask with one `extract`.
+- **When nothing matches:** if `extract` or `decode` finds nothing to mask, `onExtractNoMatch` decides: `"warn"` (the default) leaves the value readable and prints a warning, `"deny"` withholds it, and `"error"` fails the wrap. The same holds when `extract` captures something that `decode` cannot read, and `"warn"` then leaves only that part readable.
+- **Directories and binary files:** they cannot be masked. An entry with `extract` or `decode` follows `onExtractNoMatch`, and any other is denied with a warning. Either deny holds with `filesystem.disabled` too, which drops `"deny"` entries for files.
+- **AWS keys:** when `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are both masked, the proxy signs the command's AWS requests again with the real key. It never sends the secret key itself, whether or not the key id is set. The same holds for the variables in `awsPairs`. `injectHosts` on the secret key's entry changes that: any request to those hosts that contains the sentinel then carries the real key in plain text.
+- **After `updateConfig`:** a credential that was removed, denied, or given fewer `injectHosts` stops being injected there, for running commands too. One that stays keeps its sentinel, and one with another `extract`, `decode`, or `maskClaims` counts as a new credential. `credentials` or `network.allowedDomains` given for one command with `customConfig` are that command's, and an update does not change them.
