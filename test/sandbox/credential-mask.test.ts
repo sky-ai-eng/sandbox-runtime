@@ -1049,6 +1049,82 @@ describe.if(isLinux)('updateConfig and masked credentials', () => {
 })
 
 /**
+ * A command holds the placeholder of a masked AWS secret access key, and
+ * tries to have the proxy send it the real one, in a header and in a body.
+ */
+describe.if(isLinux)('the secret access key of a masked AWS pair', () => {
+  const ENV = {
+    AWS_ACCESS_KEY_ID: 'AKIAIOSFODNN7EXAMPLE',
+    AWS_SECRET_ACCESS_KEY: 'wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY',
+  }
+  const before = Object.keys(ENV).map(n => [n, process.env[n]] as const)
+  let upstream: Server
+  let port: number
+  let seen = { key: '', secret: '', body: '' }
+
+  beforeAll(async () => {
+    Object.assign(process.env, ENV)
+    upstream = createHttpServer((req, res) => {
+      let body = ''
+      req.setEncoding('utf8').on('data', (c: string) => (body += c))
+      req.on('end', () => {
+        const { 'x-key': key, 'x-secret': secret } = req.headers
+        seen = { key: String(key), secret: String(secret), body }
+        res.end('ok')
+      })
+    })
+    await new Promise<void>(r => upstream.listen(0, '127.0.0.1', r))
+    port = (upstream.address() as AddressInfo).port
+  })
+
+  afterAll(async () => {
+    await SandboxManager.reset()
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    await new Promise<void>(r => upstream.close(() => r()))
+  })
+
+  async function sendFromSandbox(injectHosts?: string[]): Promise<void> {
+    await SandboxManager.reset()
+    await SandboxManager.initialize({
+      network: { allowedDomains: ['localhost'], deniedDomains: [] },
+      filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+      credentials: {
+        envVars: [
+          { name: 'AWS_ACCESS_KEY_ID', mode: 'mask' },
+          { name: 'AWS_SECRET_ACCESS_KEY', mode: 'mask', injectHosts },
+        ],
+        allowPlaintextInject: true,
+      },
+    })
+    const wrapped = await SandboxManager.wrapWithSandbox(
+      `curl -sS --noproxy '' --max-time 10 -H "X-Key: $AWS_ACCESS_KEY_ID" ` +
+        `-H "X-Secret: $AWS_SECRET_ACCESS_KEY" ` +
+        `-d "k=$AWS_SECRET_ACCESS_KEY" http://localhost:${port}/`,
+    )
+    const child = spawn(wrapped, { shell: true, stdio: 'ignore' })
+    const status = await new Promise(r => child.once('close', r))
+    expect(status).toBe(0)
+  }
+
+  test('is not sent as text by default', async () => {
+    await sendFromSandbox()
+    // The key id is still injected, so injection itself is on.
+    expect(seen.key).toBe(ENV.AWS_ACCESS_KEY_ID)
+    expect(seen.secret).toStartWith(SENTINEL_PREFIX)
+    expect(seen.body).toStartWith(`k=${SENTINEL_PREFIX}`)
+  }, 20000)
+
+  test('is sent to the injectHosts its own entry names', async () => {
+    await sendFromSandbox(['localhost'])
+    expect(seen.secret).toBe(ENV.AWS_SECRET_ACCESS_KEY)
+    expect(seen.body).toBe(`k=${ENV.AWS_SECRET_ACCESS_KEY}`)
+  }, 20000)
+})
+
+/**
  * Env-var masking with decode: "jwt" — the variable's whole value is a JWT
  * and the sandbox sees a JWT-shaped fake instead of the bare fake_value_
  * sentinel, so token-parsing clients keep working.

@@ -2144,6 +2144,7 @@ function getCredentialRestrictions(
     defaultInjectHosts,
     setEnvVars,
     awsPairRegistry,
+    sentinelRegistry,
   )
 
   // Masked files: read the real bytes on the host, register a sentinel,

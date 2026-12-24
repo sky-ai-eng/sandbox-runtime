@@ -562,8 +562,10 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
     .describe(
       'Optional narrowing of where the proxy substitutes this credential. ' +
         'If unset, defaults to network.allowedDomains — the credential is ' +
-        'injected at every reachable host. Only meaningful when mode is ' +
-        '"mask"; accepted but ignored for "deny".',
+        'injected at every reachable host — except the secret access key ' +
+        'of an AWS pair, which is then used only to re-sign requests. ' +
+        'Only meaningful when mode is "mask"; accepted but ignored for ' +
+        '"deny".',
     ),
 })
 
@@ -590,6 +592,10 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
  * substitution gate is the access-key-id entry's `injectHosts` (defaulting
  * to network.allowedDomains); the secret/session-token entries' own
  * injectHosts are not consulted for re-signing.
+ *
+ * The secret itself is never sent anywhere unless its entry sets
+ * `injectHosts`: then the proxy sends the real key, in plain text, to those
+ * hosts wherever a command puts its sentinel in a request.
  */
 export const AwsPairConfigSchema = z
   .object({

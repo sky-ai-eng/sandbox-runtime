@@ -32,7 +32,7 @@ import {
   singleHeader,
   UNSIGNED_PAYLOAD,
 } from './aws-sigv4.js'
-import type { HostMatcher } from './credential-sentinel.js'
+import type { HostMatcher, SentinelRegistry } from './credential-sentinel.js'
 import type {
   AwsPairConfig,
   CredentialEnvVarConfig,
@@ -108,6 +108,10 @@ export class AwsPairRegistry {
  * masked access key id means SigV4 requests carry a real key id (so
  * nothing triggers re-signing) over a fake-secret signature that can
  * never verify.
+ *
+ * The secret of a registered pair is needed only to re-sign, so unless its
+ * entry sets `injectHosts`, its sentinel in `sentinels` is substituted
+ * nowhere.
  */
 export function registerAwsPairs(
   envVars: readonly CredentialEnvVarConfig[],
@@ -115,6 +119,7 @@ export function registerAwsPairs(
   allowedDomains: readonly string[],
   setEnvVars: Readonly<Record<string, string>>,
   registry: AwsPairRegistry,
+  sentinels: SentinelRegistry,
   env: Record<string, string | undefined> = process.env,
 ): void {
   const specs: AwsPairConfig[] = [...(awsPairs ?? [])]
@@ -193,6 +198,11 @@ export function registerAwsPairs(
       ...(realSessionToken !== undefined ? { realSessionToken } : {}),
       injectHosts: akidEntry.injectHosts ?? allowedDomains,
     })
+    if (wholeValueEntry(spec.secretAccessKeyVar)!.injectHosts === undefined) {
+      // THREAT: a command could put the sentinel in any header or body and
+      // have the proxy send the real key, in plain text, to any allowed host.
+      sentinels.register(spec.secretAccessKeyVar, realSecret, [])
+    }
     logForDebugging(
       `[credential-aws] registered SigV4 pair for ` +
         `${spec.accessKeyIdVar}/${spec.secretAccessKeyVar}` +

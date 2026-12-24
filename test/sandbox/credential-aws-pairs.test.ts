@@ -50,6 +50,7 @@ function buildPairs(
     allowedDomains,
     setEnvVars,
     pairs,
+    sentinels,
     env,
   )
   return { pairs, setEnvVars, sentinels }
@@ -106,6 +107,50 @@ describe('registerAwsPairs', () => {
     expect(pairs.lookup(setEnvVars['AWS_ACCESS_KEY_ID']!)?.injectHosts).toEqual(
       ['sts.amazonaws.com'],
     )
+  })
+
+  test('the secret of a pair is substituted only at its own injectHosts', () => {
+    const env = {
+      AWS_ACCESS_KEY_ID: REAL_AKID,
+      AWS_SECRET_ACCESS_KEY: REAL_SECRET,
+      AWS_SESSION_TOKEN: REAL_TOKEN,
+    }
+    const allowedDomains = ['s3.amazonaws.com', 'example.com']
+    const sessionToken = { name: 'AWS_SESSION_TOKEN', mode: 'mask' } as const
+    const sent = (envVars: CredentialEnvVarConfig[], host: string) => {
+      const { pairs, sentinels, setEnvVars } = buildPairs(envVars, env, {
+        allowedDomains,
+      })
+      const headers = { ...setEnvVars }
+      sentinels.substituteInHeaders(headers, host, eq)
+      const body = sentinels
+        .sentinelsForHost(host, eq)
+        .map(p => String(p.realValue))
+      return { pairs: pairs.size, headers, body }
+    }
+
+    for (const host of allowedDomains) {
+      const byDefault = sent([...CONVENTIONAL_MASK, sessionToken], host)
+      expect(byDefault.pairs).toBe(1)
+      expect(byDefault.headers.AWS_SECRET_ACCESS_KEY).toStartWith('fake_value_')
+      expect(byDefault.headers.AWS_SESSION_TOKEN).toBe(REAL_TOKEN)
+      expect(byDefault.body).not.toContain(REAL_SECRET)
+    }
+
+    const explicit: CredentialEnvVarConfig[] = [
+      { name: 'AWS_ACCESS_KEY_ID', mode: 'mask' },
+      {
+        name: 'AWS_SECRET_ACCESS_KEY',
+        mode: 'mask',
+        injectHosts: ['example.com'],
+      },
+    ]
+    expect(sent(explicit, 'example.com').headers.AWS_SECRET_ACCESS_KEY).toBe(
+      REAL_SECRET,
+    )
+    expect(
+      sent(explicit, 's3.amazonaws.com').headers.AWS_SECRET_ACCESS_KEY,
+    ).toStartWith('fake_value_')
   })
 
   test('no pair without both members masked and set', () => {
