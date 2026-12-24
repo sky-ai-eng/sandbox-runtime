@@ -1,0 +1,182 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  createViolationLogReader,
+  type LoggedDenial,
+} from '../../src/sandbox/macos-violation-log.js'
+import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
+import {
+  decodeSandboxedCommand,
+  encodeSandboxedCommand,
+} from '../../src/sandbox/sandbox-utils.js'
+import { isMacOS } from '../helpers/platform.js'
+
+const SUFFIX = '_k3j9x2_SBX'
+
+const tagFor = (command: string, suffix = SUFFIX): string =>
+  `CMD64_${encodeSandboxedCommand(command)}_END_${suffix}`
+
+/** A line as `log stream --style ndjson` writes one, less the unread keys. */
+const eventLine = (denial: string, tag: string): string =>
+  JSON.stringify({
+    eventType: 'logEvent',
+    processImagePath: '/kernel',
+    eventMessage: `Sandbox: ${denial}\n${tag}`,
+  }) + '\n'
+
+/** What a reader given `chunks` reports, as [command, denial] pairs. */
+function read(...chunks: (string | Buffer)[]): [string, string][] {
+  const denials: LoggedDenial[] = []
+  const reader = createViolationLogReader(SUFFIX, d => denials.push(d))
+  for (const chunk of chunks) reader(Buffer.from(chunk))
+  return denials.map(d => [
+    decodeSandboxedCommand(d.encodedCommand ?? ''),
+    d.details,
+  ])
+}
+
+describe('the macOS violation log reader', () => {
+  const one = 'touch(11) deny(1) file-write-create /private/etc/one'
+  const two = 'cat(12) deny(1) file-read-data /private/etc/two'
+
+  it('reports every denial in a chunk, each with its own command', () => {
+    expect(
+      read(
+        eventLine(one, tagFor('first command')) +
+          eventLine(two, tagFor('second command')),
+      ),
+    ).toEqual([
+      ['first command', one],
+      ['second command', two],
+    ])
+  })
+
+  it('reports a denial split across two chunks, wherever the split falls', () => {
+    const denial = 'touch(11) deny(1) file-write-create /private/etc/漢字'
+    const line = Buffer.from(eventLine(denial, tagFor('split')))
+    for (let at = 0; at <= line.length; at++) {
+      expect(read(line.subarray(0, at), line.subarray(at))).toEqual([
+        ['split', denial],
+      ])
+    }
+  })
+
+  it('takes the tag from the end of the message, not from a denied path', () => {
+    const denial = `touch(11) deny(1) file-write-create /tmp/a\n${tagFor('someone else')}\nb`
+    expect(read(eventLine(denial, tagFor('the writer')))).toEqual([
+      ['the writer', denial],
+    ])
+  })
+
+  it('reads a path that holds a Unicode line separator', () => {
+    const denial = 'touch(11) deny(1) file-write-create /tmp/a\u2028b'
+    expect(read(eventLine(denial, tagFor('separator')))).toEqual([
+      ['separator', denial],
+    ])
+  })
+
+  it('passes over what is not a denial of this session', () => {
+    expect(
+      read(
+        `Filtering the log data using "composedMessage ENDSWITH[cd] "${SUFFIX}""\n`,
+        '\nnull\n{"eventType":"logEvent"}\n',
+        eventLine(one, tagFor('another session', '_other_SBX')),
+        eventLine(two, tagFor('ours')),
+      ),
+    ).toEqual([['ours', two]])
+  })
+})
+
+describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
+  let outside: string
+
+  const violationsOf = (commandId: string): string[] =>
+    SandboxManager.getSandboxViolationStore()
+      .getViolationsForCommand(commandId)
+      .map(v => v.line)
+
+  async function runDenied(commandId: string, script: string): Promise<void> {
+    const wrapped = await SandboxManager.wrapWithSandbox(
+      script,
+      undefined,
+      undefined,
+      undefined,
+      { commandId },
+    )
+    await new Promise<void>((resolve, reject) => {
+      spawn(wrapped, { shell: true, stdio: 'ignore' })
+        .on('error', reject)
+        .on('exit', () => resolve())
+    })
+  }
+
+  async function until(done: () => boolean, what: string): Promise<void> {
+    const deadline = Date.now() + 10_000
+    while (!done()) {
+      if (Date.now() > deadline) throw new Error(`timed out: ${what}`)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  }
+
+  beforeAll(async () => {
+    outside = realpathSync(mkdtempSync(join(tmpdir(), 'srt-violation-log-')))
+    await SandboxManager.initialize(
+      {
+        network: { allowedDomains: [], deniedDomains: [] },
+        filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+      },
+      undefined,
+      true,
+    )
+    // `log stream` reports nothing logged before it attached, and does not
+    // say when it has.
+    for (let i = 0; i < 40 && violationsOf('attached').length === 0; i++) {
+      await runDenied('attached', `: > '${outside}/attached-${i}'`)
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+    expect(violationsOf('attached')).not.toBeEmpty()
+  }, 30_000)
+
+  afterAll(async () => {
+    await SandboxManager.reset()
+    rmSync(outside, { recursive: true, force: true })
+  })
+
+  it('stores every denial of commands that run at once, under its own command', async () => {
+    const commands = ['left', 'right']
+    const numbers = Array.from({ length: 15 }, (_, i) => i)
+    await Promise.all(
+      commands.map(id =>
+        runDenied(
+          id,
+          `for i in ${numbers.join(' ')}; do : > "${outside}/${id}-$i."; done`,
+        ),
+      ),
+    )
+
+    const missing = (id: string): number[] =>
+      numbers.filter(
+        i => !violationsOf(id).some(l => l.endsWith(`${outside}/${id}-${i}.`)),
+      )
+    await until(
+      () => commands.every(id => missing(id).length === 0),
+      'every denied write in the store',
+    )
+    expect(violationsOf('left').join('\n')).not.toContain(`${outside}/right-`)
+    expect(violationsOf('right').join('\n')).not.toContain(`${outside}/left-`)
+  }, 20_000)
+
+  it('does not let a denied path name another command', async () => {
+    const forged = `CMD64_${encodeSandboxedCommand('victim')}_END_x`
+    await runDenied('forger', `: > '${outside}/a\n${forged}'`)
+    await until(
+      () => violationsOf('forger').some(l => l.includes(forged)),
+      'the denial under the command that caused it',
+    )
+    expect(violationsOf('victim')).toEqual([])
+  }, 20_000)
+})
