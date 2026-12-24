@@ -105,10 +105,11 @@ that proxy, with the decider's header edits and credential applied.
 - **It needs `--ca-fd`**, and on Bun, 1.4.4 or later. Without either, the proxy
   exits with code 2. For a compiled executable, that is the Bun that built it.
 - **On macOS with an `http:` parent, use Bun 1.5.0 or later, or Node.** When the
-  parent refuses an upload and hangs up before it has read it all, an older Bun
-  can lose the parent's answer. The client then gets a `502` with
-  `parent_unavailable` and `(EPIPE)` or `(ECONNRESET)`, not the parent's own
-  status, such as `413`.
+  host or the parent refuses an upload, and the connection closes before all of
+  it was read, an older Bun can lose the answer. The client then gets a `502`
+  with `parent_unavailable` and `(EPIPE)` or `(ECONNRESET)`, not the real
+  status, such as `413`. If the upload was not the first request on its
+  connection, the connection can also close with no answer.
 
 ## Decider protocol, version 1
 
