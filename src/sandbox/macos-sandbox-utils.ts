@@ -2140,20 +2140,19 @@ export function wrapCommandWithSandboxMacOS(
     )
   }
 
-  // safe.directory (dubious-ownership) — `buildPosixGitSafeDirEnv`
-  // composes against the child's actual starting env (process.env
-  // inherited under sandbox-exec, unsetEnvVars dropped, setEnvVars
-  // overlaid) so an ambient GIT_CONFIG_COUNT is continued, not
-  // clobbered.
-  if (gitSafeDirectories && gitSafeDirectories.length > 0) {
-    const gitCfg = buildPosixGitSafeDirEnv({
-      safeDirs: gitSafeDirectories,
-      unsetEnvVars,
-      setEnvVars,
-    })
-    for (const [name, value] of Object.entries(gitCfg)) {
-      proxyEnvArgs.push(`${name}=${value}`)
-    }
+  // safe.directory (dubious-ownership) and the proxy's credential.
+  // `buildPosixGitSafeDirEnv` composes against the child's actual
+  // starting env (process.env inherited under sandbox-exec,
+  // unsetEnvVars dropped, setEnvVars overlaid) so an ambient
+  // GIT_CONFIG_COUNT is continued, not clobbered.
+  const gitCfg = buildPosixGitSafeDirEnv({
+    safeDirs: gitSafeDirectories ?? [],
+    tokenProxyPort: proxyAuthToken ? httpProxyPort : undefined,
+    unsetEnvVars,
+    setEnvVars,
+  })
+  for (const [name, value] of Object.entries(gitCfg)) {
+    proxyEnvArgs.push(`${name}=${value}`)
   }
 
   // Use the user's shell (zsh, bash, etc.) to ensure aliases/snapshots work

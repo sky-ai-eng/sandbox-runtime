@@ -1311,6 +1311,10 @@ export const CA_TRUST_VARS = [
   'NIX_SSL_CERT_FILE',
 ] as const
 
+/** git's setting for the credential helpers of the proxy, by its URL. */
+const proxyHelperKey = (httpProxyPort: number): string =>
+  `credential.http://localhost:${httpProxyPort}.helper`
+
 export function generateProxyEnvVars(
   httpProxyPort?: number,
   socksProxyPort?: number,
@@ -1383,11 +1387,16 @@ export function generateProxyEnvVars(
       //
       // After a request succeeds, git also has every helper store the
       // credential it used for the proxy. An empty helper clears the list,
-      // here for the proxy's URL alone, spelled as in the variables above.
-      // A helper added with `git -c` comes later in the list and still runs.
+      // here for the proxy's URL alone. A helper added with `git -c` comes
+      // later in the list and still runs.
+      //
+      // On macOS and Linux buildPosixGitSafeDirEnv clears it too, because
+      // neither way always reaches git. pre-commit drops this variable. A
+      // command that sets a GIT_CONFIG_COUNT of its own replaces the other,
+      // and git before 2.31 does not read it.
       envVars.push(
         `GIT_CONFIG_PARAMETERS='http.proxyAuthMethod=basic' ` +
-          `'credential.http://localhost:${httpProxyPort}.helper='`,
+          `'${proxyHelperKey(httpProxyPort)}='`,
       )
     }
   }
@@ -1589,6 +1598,10 @@ const SAFE_DIRECTORY_WILDCARD_THRESHOLD = 8
  *     be WFP-fenced.
  *   - `http.sslBackend=openssl` when `opensslBackend` — for a child
  *     whose token Schannel refuses (the write-restricted token).
+ *   - an empty `credential.<proxy url>.helper` when `tokenProxyPort` —
+ *     no credential helper is given the proxy's token to store. Not set
+ *     on Windows: srt-win runs git as an account of its own, so what a
+ *     helper stores is not among the user's credentials.
  *
  * Composes with an existing `GIT_CONFIG_COUNT` in `baseEnv` by
  * continuing its numbering; the returned `GIT_CONFIG_COUNT` is the
@@ -1610,6 +1623,8 @@ export function buildGitConfigEnv(opts: {
   schannelCa?: boolean
   /** Windows-only: select git's OpenSSL TLS backend; default false. */
   opensslBackend?: boolean
+  /** HTTP proxy port, when the proxy's URL carries a token. */
+  tokenProxyPort?: number
   baseEnv?: Readonly<Record<string, string | undefined>>
 }): Record<string, string> {
   // An explicit `GIT_CONFIG_COUNT=0` in baseEnv is an opt-out ("no
@@ -1662,6 +1677,9 @@ export function buildGitConfigEnv(opts: {
   if (opts.opensslBackend) {
     emit('http.sslBackend', 'openssl')
   }
+  if (opts.tokenProxyPort) {
+    emit(proxyHelperKey(opts.tokenProxyPort), '')
+  }
   if (n === start) return {}
   out.GIT_CONFIG_COUNT = String(n)
   return out
@@ -1677,6 +1695,7 @@ export function buildGitConfigEnv(opts: {
  */
 export function buildPosixGitSafeDirEnv(opts: {
   safeDirs: readonly string[]
+  tokenProxyPort?: number
   unsetEnvVars?: readonly string[]
   setEnvVars?: Readonly<Record<string, string>>
 }): Record<string, string> {
@@ -1685,7 +1704,11 @@ export function buildPosixGitSafeDirEnv(opts: {
   }
   for (const k of opts.unsetEnvVars ?? []) delete baseEnv[k]
   Object.assign(baseEnv, opts.setEnvVars ?? {})
-  return buildGitConfigEnv({ safeDirs: opts.safeDirs, baseEnv })
+  return buildGitConfigEnv({
+    safeDirs: opts.safeDirs,
+    tokenProxyPort: opts.tokenProxyPort,
+    baseEnv,
+  })
 }
 
 /**
