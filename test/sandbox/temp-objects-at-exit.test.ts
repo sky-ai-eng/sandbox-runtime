@@ -45,7 +45,7 @@ describe.if(isLinux || isMacOS)('temp objects when the process ends', () => {
 
   /** The library's objects among `names`, by kind: `srt-ca-Ab12Cd` is an `srt-ca`. */
   const kinds = (names: string[]): string[] =>
-    names.flatMap(name => /^(srt|claude)-[a-z]+/.exec(name)?.[0] ?? []).sort()
+    names.flatMap(name => /^srt-[a-z]+/.exec(name)?.[0] ?? []).sort()
 
   const START = `await SandboxManager.initialize(config)
       await SandboxManager.wrapWithSandbox('true')`
@@ -100,7 +100,7 @@ describe.if(isLinux || isMacOS)('temp objects when the process ends', () => {
   // The bridge's socket, the trust bundle, the masked credential file, the
   // proxy's socket.
   const ALWAYS = [
-    ...(isLinux ? ['claude-http'] : []),
+    ...(isLinux ? ['srt-bridge'] : []),
     'srt-ca',
     'srt-credmask',
     'srt-mux',

@@ -140,6 +140,8 @@ import {
   MACOS_DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
 } from './sandbox-utils.js'
 import { ownInstallWarning } from './own-files.js'
+import { noteCommandWrites } from './host-programs.js'
+import { removeSocketDir, socketDirs } from './socket-dirs.js'
 import {
   SandboxViolationStore,
   sanitizeDenialReason,
@@ -498,15 +500,8 @@ function registerCleanup(): void {
     if (mitmCA) disposeMitmCASync(mitmCA)
     muxProxyServer?.removeBackendSocketSync()
     maskedFileStore.dispose()
-    // A bridge told to end removes its own socket, but not every time.
     const bridge = managerContext?.linuxBridge
-    for (const path of [bridge?.httpSocketPath, bridge?.socksSocketPath]) {
-      try {
-        if (path) fs.rmSync(path, { force: true })
-      } catch {
-        // Best effort: an 'exit' handler must not throw.
-      }
-    }
+    if (bridge) removeSocketDir(bridge.socketDir)
   })
   process.once('SIGINT', cleanupHandler)
   process.once('SIGTERM', cleanupHandler)
@@ -1330,6 +1325,13 @@ async function initializeSteps(
     tlsTerminate && !useWindowsPersistentCa
       ? createMitmCA(tlsTerminate)
       : undefined
+
+  // Before anything is looked for on PATH, which starts with the dependencies.
+  if (getPlatform() !== 'windows') {
+    noteCommandWrites(
+      runtimeConfig.filesystem.disabled ? undefined : getFsWriteConfig(),
+    )
+  }
 
   // Check dependencies
   const deps = await checkDependenciesAsync(undefined, {
@@ -2937,6 +2939,10 @@ async function wrapWithSandboxOnce(
         customConfig?.filesystem?.denyWrite ?? config?.filesystem.denyWrite,
       ),
     }
+    writeConfig.literalDenyWithinAllow = [
+      ...(writeConfig.literalDenyWithinAllow ?? []),
+      ...socketDirs(),
+    ]
     // For a caller that never reads checkDependencies(), the CLI among them.
     if (!ownInstallLogged) {
       ownInstallLogged = true
@@ -3203,9 +3209,10 @@ async function wrapWithSandboxOnce(
  * — the sandboxed child gets a fresh `srt-sandbox` profile env with
  * only the `--env` overlay baked into `argv` (see
  * {@link wrapCommandWithSandboxWindows}). On
- * macOS/Linux `argv` is `[binShell, '-c', <wrapWithSandbox result>]`
- * (proxy env is baked into that command) and `env` is the unchanged
- * `process.env`, so callers can spawn uniformly across platforms.
+ * macOS/Linux `argv` is `['/bin/sh', '-c', <wrapWithSandbox result>]`
+ * (proxy env is baked into that command, and so is `binShell`) and `env` is
+ * the unchanged `process.env`, so callers can spawn uniformly across
+ * platforms.
  *
  * @param cwd the working directory the caller will spawn the result
  *   with. On Windows the child's cwd is whatever the caller passes
@@ -3405,7 +3412,11 @@ async function wrapWithSandboxArgv(
     abortSignal,
     options,
   )
-  const shell = binShell ?? '/bin/bash'
+  // THREAT: this shell is on the host, and one named by its bare name is
+  // whatever a command left on PATH under that name. It only starts the
+  // sandbox, which runs the command with `binShell`. A command that needed no
+  // sandbox comes back as it was, for `binShell` itself.
+  const shell = wrapped === command ? (binShell ?? '/bin/bash') : '/bin/sh'
   return { argv: [shell, '-c', wrapped], env: process.env }
 }
 
@@ -3840,12 +3851,8 @@ async function reset(): Promise<void> {
   }
 
   if (managerContext?.linuxBridge) {
-    const {
-      httpSocketPath,
-      socksSocketPath,
-      httpBridgeProcess,
-      socksBridgeProcess,
-    } = managerContext.linuxBridge
+    const { socketDir, httpBridgeProcess, socksBridgeProcess } =
+      managerContext.linuxBridge
 
     // Kill both bridges and wait for them to exit
     await Promise.all([
@@ -3853,28 +3860,7 @@ async function reset(): Promise<void> {
       killBridgeProcess(socksBridgeProcess, 'SOCKS'),
     ])
 
-    // Clean up sockets
-    if (httpSocketPath) {
-      try {
-        fs.rmSync(httpSocketPath, { force: true })
-        logForDebugging('Cleaned up HTTP socket')
-      } catch (err) {
-        logForDebugging(`HTTP socket cleanup error: ${err}`, {
-          level: 'error',
-        })
-      }
-    }
-
-    if (socksSocketPath) {
-      try {
-        fs.rmSync(socksSocketPath, { force: true })
-        logForDebugging('Cleaned up SOCKS socket')
-      } catch (err) {
-        logForDebugging(`SOCKS socket cleanup error: ${err}`, {
-          level: 'error',
-        })
-      }
-    }
+    removeSocketDir(socketDir)
   }
 
   // Close servers in parallel (only if they exist, i.e., were started by us)

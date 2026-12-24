@@ -41,6 +41,7 @@ import {
   GlobTokenKind,
   parseGlob,
 } from './glob-pattern.js'
+import { noteCommandWrites } from './host-programs.js'
 import { shouldIgnoreViolation } from './sandbox-violation-store.js'
 import { literalReadings, type PathListKind } from './path-entries.js'
 
@@ -2055,6 +2056,8 @@ export function wrapCommandWithSandboxMacOS(
     return command
   }
 
+  noteCommandWrites(writeConfig)
+
   // Both correlation carriers (seatbelt log tag, proxy username) encode
   // the attribution key, which is the caller's commandId when the
   // executed string differs from the one violations are looked up by.
@@ -2200,9 +2203,11 @@ export function wrapCommandWithSandboxMacOS(
   }
 
   // Use `env` command to set environment variables - each VAR=value is a separate
-  // argument that quote() escapes properly, avoiding shell quoting issues
+  // argument that quote() escapes properly, avoiding shell quoting issues.
+  // THREAT: env runs outside the sandbox. By its bare name it is whatever a
+  // command left on PATH as `env`, in a project's node_modules/.bin say.
   const wrappedCommand = quote([
-    'env',
+    '/usr/bin/env',
     ...unsetEnvArgs,
     ...setEnvArgs,
     ...proxyEnvArgs,

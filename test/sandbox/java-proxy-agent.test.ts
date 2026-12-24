@@ -88,9 +88,9 @@ describe('getJavaProxyAgentJarPathAsync', () => {
     ).toBe(jarPath)
   })
 
-  it('getGlobalNpmPathsAsync shares the sync cache and fallbacks', async () => {
+  it('getGlobalNpmPathsAsync shares the sync answer and fallbacks', async () => {
     const asyncPaths = await getGlobalNpmPathsAsync()
-    expect(getGlobalNpmPaths()).toBe(asyncPaths)
+    expect(getGlobalNpmPaths()).toEqual(asyncPaths)
     expect(asyncPaths).toContain(
       join('/usr', 'lib', 'node_modules', '@sky-ai-eng', 'sandbox-runtime'),
     )

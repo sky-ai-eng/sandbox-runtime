@@ -3,7 +3,6 @@ import { logForDebugging } from '../utils/debug.js'
 import { realPathOf, wayTo } from '../utils/real-path.js'
 import { trimTrailingSeparators } from '../utils/trailing-separators.js'
 import { whichSync } from '../utils/which.js'
-import { randomBytes } from 'node:crypto'
 import * as fs from 'fs'
 import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
@@ -34,9 +33,20 @@ import type {
   FsWriteRestrictionConfig,
 } from './sandbox-schemas.js'
 import { getApplySeccompBinaryPath } from './generate-seccomp-filter.js'
+import {
+  BWRAP,
+  SOCAT,
+  findHostProgram,
+  hostProgram,
+  hostProgramError,
+  noteCommandWrites,
+} from './host-programs.js'
+import { makeSocketDir, removeSocketDir } from './socket-dirs.js'
 import type { SeccompConfig } from './sandbox-config.js'
 
 export interface LinuxNetworkBridgeContext {
+  /** Holds the sockets, and nothing else. */
+  socketDir: string
   httpSocketPath: string
   socksSocketPath: string
   httpBridgeProcess: ChildProcess
@@ -1166,8 +1176,12 @@ export function getLinuxDependencyStatus(
   // argv0 mode: apply-seccomp is compiled into the caller's binary — skip
   // the on-disk lookup and trust that applyPath resolves inside bwrap.
   return {
-    hasBwrap: bwrapPath ? isExecutable(bwrapPath) : whichSync('bwrap') !== null,
-    hasSocat: socatPath ? isExecutable(socatPath) : whichSync('socat') !== null,
+    hasBwrap: bwrapPath
+      ? isExecutable(bwrapPath)
+      : hostProgramError(BWRAP) === null,
+    hasSocat: socatPath
+      ? isExecutable(socatPath)
+      : hostProgramError(SOCAT) === null,
     hasSeccompApply: seccompConfig?.argv0
       ? true
       : getApplySeccompBinaryPath(seccompConfig?.applyPath) !== null,
@@ -1191,15 +1205,17 @@ export function checkLinuxDependencies(
     if (isExecutable(bwrapPath)) usableBwrap = bwrapPath
     else errors.push(`bubblewrap (bwrap) not executable at ${bwrapPath}`)
   } else {
-    usableBwrap = whichSync('bwrap')
-    if (usableBwrap === null) errors.push('bubblewrap (bwrap) not installed')
+    usableBwrap = findHostProgram(BWRAP.name)
+    const bwrapError = hostProgramError(BWRAP)
+    if (bwrapError !== null) errors.push(bwrapError)
   }
 
   if (socatPath) {
     if (!isExecutable(socatPath))
       errors.push(`socat not executable at ${socatPath}`)
-  } else if (whichSync('socat') === null) {
-    errors.push('socat not installed')
+  } else {
+    const socatError = hostProgramError(SOCAT)
+    if (socatError !== null) errors.push(socatError)
   }
 
   if (
@@ -1329,9 +1345,9 @@ export function uid0SandboxError({
 const uid0UserNamespaceProbes = new Map<string, string | null>()
 
 /**
- * Run `bwrap --unshare-user --dev-bind / / true` once and report whether this
- * kernel actually refuses to map uid 0. `null` means it does not, so there is
- * nothing to report; otherwise bubblewrap's own first stderr line, or the
+ * Run `bwrap --unshare-user --dev-bind / / /bin/sh -c :` once and report
+ * whether this kernel actually refuses to map uid 0. `null` means it does not,
+ * so there is nothing to report; otherwise bubblewrap's own first stderr line, or the
  * empty string when the probe could not be run at all and the prediction
  * stands unaided.
  */
@@ -1341,7 +1357,8 @@ function probeUid0UserNamespace(bwrap: string): string | null {
 
   const probe = spawnSync(
     bwrap,
-    ['--unshare-user', '--dev-bind', '/', '/', 'true'],
+    // THREAT: this is no sandbox, so what it runs is named by its path.
+    ['--unshare-user', '--dev-bind', '/', '/', '/bin/sh', '-c', ':'],
     {
       timeout: 5000,
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -1391,12 +1408,26 @@ export async function initializeLinuxNetworkBridge(
   socksProxyPort: number,
   socatPath?: string,
 ): Promise<LinuxNetworkBridgeContext> {
-  const socat = socatPath ?? 'socat'
-  const socketId = randomBytes(8).toString('hex')
-  const httpSocketPath = join(tmpdir(), `claude-http-${socketId}.sock`)
+  const socat = socatPath ?? hostProgram(SOCAT)
+  const socketDir = makeSocketDir('srt-bridge-')
+  try {
+    return await startBridges(httpProxyPort, socksProxyPort, socat, socketDir)
+  } catch (error) {
+    removeSocketDir(socketDir)
+    throw error
+  }
+}
+
+async function startBridges(
+  httpProxyPort: number,
+  socksProxyPort: number,
+  socat: string,
+  socketDir: string,
+): Promise<LinuxNetworkBridgeContext> {
+  const httpSocketPath = join(socketDir, 'http.sock')
   // Only allocated when ports differ; in the mux case the SOCKS side
   // reuses httpSocketPath.
-  const socksSocketPath = join(tmpdir(), `claude-socks-${socketId}.sock`)
+  const socksSocketPath = join(socketDir, 'socks.sock')
 
   // Start HTTP bridge
   const httpSocatArgs = [
@@ -1530,6 +1561,7 @@ export async function initializeLinuxNetworkBridge(
   }
 
   return {
+    socketDir,
     httpSocketPath,
     socksSocketPath: socksSockPath,
     httpBridgeProcess,
@@ -1553,9 +1585,7 @@ const NESTED_USERNS_ENV = 'SRT_ALLOW_NESTED_USERNS'
 
 /**
  * The assignment the helper's command line starts with, so that the variable
- * holds what the configuration says: the wrap reaches the helper through a
- * shell, whose start-up files (BASH_ENV) could set it after bubblewrap cleared
- * it, and an assignment before a command is made after those.
+ * holds what the configuration says, whatever came before that line.
  */
 function helperEnvironmentPrefix(allowNestedUserNamespaces: boolean): string {
   return `${NESTED_USERNS_ENV}=${allowNestedUserNamespaces ? '1' : '0'} `
@@ -1638,8 +1668,8 @@ function resolveApplySeccompPrefix(
  *
  * INVARIANT: these lines start no program. They run before the seccomp
  * filter is on, so anything found on `PATH` here would run without it. That
- * is why they poll without a pause: `sleep` is a program in all three
- * shells.
+ * is why they poll without a pause: `sleep` is a program in every shell that
+ * is `/bin/sh` somewhere.
  *
  * No `!`: shell-quote would put a backslash before it that the shell keeps.
  * No `%1`: dash resolves no job outside an interactive shell.
@@ -1659,26 +1689,22 @@ const RELAYS_LISTEN = [
   '  _srt_now=$((${_srt_now%.*} * 100 + 1${_srt_now#*.}))',
   '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 30 ] || break',
   'done',
-  'unset _srt_since _srt_now _srt_up _srt_counts _srt_kind _srt_skip _srt_inuse _srt_http _srt_socks',
 ]
 
 /**
- * Build the command that runs inside the sandbox.
- * Sets up HTTP proxy on port 3128 and SOCKS proxy on port 1080
+ * The script that sets up the HTTP proxy on port 3128 and the SOCKS proxy on
+ * port 1080 inside the sandbox, and then runs `command`, a line of shell. For
+ * `/bin/sh`, whichever shell that is.
  */
-function buildSandboxCommand(
+function buildSandboxScript(
   httpSocketPath: string,
   socksSocketPath: string,
-  userCommand: string,
-  applySeccompPrefix: string | undefined,
-  shell?: string,
-  socatPath?: string,
+  command: string,
+  socatPath: string,
 ): string {
-  // Default to bash for backward compatibility
-  const shellPath = shell || 'bash'
-  // Host filesystem is bind-mounted into the sandbox, so an explicit
-  // socatPath resolves to the same binary inside bwrap.
-  const socat = quote([socatPath ?? 'socat'])
+  // Host filesystem is bind-mounted into the sandbox, so socatPath resolves
+  // to the same binary inside bwrap.
+  const socat = quote([socatPath])
   // socat's own backlog is 5. A connection that finds the queue full is
   // dropped, and tried again after 1 s, then 2 s, 4 s and so on: of a package
   // installer's burst, some wait for a minute. The kernel caps the number.
@@ -1688,35 +1714,28 @@ function buildSandboxCommand(
   // nothing listens; one that takes IPv4 refuses a client to which `localhost`
   // is ::1 and that tries no second address. So the family is named: IPv6 with
   // IPv4 mapped in, which serves both, and IPv4 alone where that fails.
-  const relay = (port: number, socketPath: string): string =>
-    `{ ${socat} TCP6-LISTEN:${port},ipv6only=0,${listen} UNIX-CONNECT:${socketPath} || ` +
-    `exec ${socat} TCP4-LISTEN:${port},${listen} UNIX-CONNECT:${socketPath}; } >/dev/null 2>&1 &`
-  const socatCommands = [
+  const relay = (port: number, socketPath: string): string => {
+    const connect = quote([`UNIX-CONNECT:${socketPath}`])
+    return (
+      `{ ${socat} TCP6-LISTEN:${port},ipv6only=0,${listen} ${connect} || ` +
+      `exec ${socat} TCP4-LISTEN:${port},${listen} ${connect}; } >/dev/null 2>&1 &`
+    )
+  }
+  return [
     relay(3128, httpSocketPath),
     '_srt_http=$!',
     relay(1080, socksSocketPath),
     '_srt_socks=$!',
     // The trap saves the status the script is exiting with and exits with
-    // it. A bare `exit` inside an EXIT trap is not portable: bash and dash
-    // keep the script's status, zsh takes the status of the trap's own last
-    // command (the kill), so under zsh a failing command reported 0. Single
-    // quotes, so $? and $rc are read when the trap runs, not when it is set.
-    "trap 'rc=$?; kill %1 %2 2>/dev/null; exit $rc' EXIT",
+    // it: a bare `exit` in an EXIT trap leaves the status to the shell.
+    // Single quotes, so $? and $rc are read when the trap runs, not when it
+    // is set.
+    `trap 'rc=$?; kill "$_srt_http" "$_srt_socks" 2>/dev/null; exit $rc' EXIT`,
     ...RELAYS_LISTEN,
-  ]
-
-  // apply-seccomp runs after socat so socat can still create Unix sockets.
-  if (applySeccompPrefix) {
-    const applySeccompCmd =
-      applySeccompPrefix + quote([shellPath, '-c', userCommand])
-    const innerScript = [...socatCommands, applySeccompCmd].join('\n')
-    return `${shellPath} -c ${quote([innerScript])}`
-  } else {
-    const innerScript = [...socatCommands, `eval ${quote([userCommand])}`].join(
-      '\n',
-    )
-    return `${shellPath} -c ${quote([innerScript])}`
-  }
+    // Last, so that the relays have made their Unix sockets when the command
+    // line is the seccomp helper's.
+    command,
+  ].join('\n')
 }
 
 /**
@@ -3470,6 +3489,8 @@ export async function wrapCommandWithSandboxLinux(
     return command
   }
 
+  noteCommandWrites(writeConfig)
+
   // Mark this sandbox invocation as active. cleanupBwrapMountPoints() will
   // defer file deletion until this (and every other concurrent) invocation
   // has been cleaned up. The matching decrement happens in
@@ -3734,7 +3755,7 @@ export async function wrapCommandWithSandboxLinux(
     ) {
       const bwrap = enableWeakerNestedSandbox
         ? null
-        : (bwrapPath ?? whichSync('bwrap'))
+        : (bwrapPath ?? findHostProgram(BWRAP.name))
       if (bwrap !== null && bwrapCanDisableUserns(bwrap)) {
         bwrapArgs.push('--disable-userns')
       } else if (!noUsernsLimitLogged) {
@@ -3762,30 +3783,35 @@ export async function wrapCommandWithSandboxLinux(
     if (!shell) {
       throw new Error(`Shell '${shellName}' not found in PATH`)
     }
-    bwrapArgs.push('--', shell, '-c')
+    const userCommand = [shell, '-c', command]
+    const hasRelays =
+      needsNetworkRestriction && httpSocketPath && socksSocketPath
 
-    // With network restrictions, route the command through buildSandboxCommand
-    // so socat starts before seccomp is applied. Otherwise invoke apply-seccomp
-    // directly if we have a binary.
-    if (needsNetworkRestriction && httpSocketPath && socksSocketPath) {
-      const sandboxCommand = buildSandboxCommand(
-        httpSocketPath,
-        socksSocketPath,
-        command,
-        applySeccompPrefix,
-        shell,
-        socatPath,
+    if (hasRelays || applySeccompPrefix) {
+      // THREAT: what runs before the seccomp helper can open any Unix socket
+      // of the host. The user's shell reads start-up files, which a command
+      // may have written ($BASH_ENV, .zshenv), so it starts behind the
+      // helper. /bin/sh reads none for a script.
+      const line = (applySeccompPrefix ?? '') + quote(userCommand)
+      bwrapArgs.push(
+        '--',
+        '/bin/sh',
+        '-c',
+        hasRelays
+          ? buildSandboxScript(
+              httpSocketPath,
+              socksSocketPath,
+              line,
+              socatPath ?? hostProgram(SOCAT),
+            )
+          : line,
       )
-      bwrapArgs.push(sandboxCommand)
-    } else if (applySeccompPrefix) {
-      const applySeccompCmd = applySeccompPrefix + quote([shell, '-c', command])
-      bwrapArgs.push(applySeccompCmd)
     } else {
-      bwrapArgs.push(command)
+      bwrapArgs.push('--', ...userCommand)
     }
 
     const wrappedCommand = renderBwrapInvocation(
-      bwrapPath ?? 'bwrap',
+      bwrapPath ?? hostProgram(BWRAP),
       bwrapArgs,
       mounts,
     )

@@ -56,9 +56,12 @@ export function realPathOf(p: string): string {
  * as far as it leads, '' being the root. `rest` is what it has not come to:
  * nothing, or first the name that is not there, or that `real` lets nobody
  * look for (EACCES), with what the kernel said of it. Whatever else stops the
- * way is thrown. POSIX only.
+ * way is thrown. `onLink` is told where each link is. POSIX only.
  */
-export function wayTo(folded: string): {
+export function wayTo(
+  folded: string,
+  onLink?: (link: string) => void,
+): {
   real: string
   rest: string[]
   notThere?: unknown
@@ -95,6 +98,7 @@ export function wayTo(folded: string): {
       real = next
       continue
     }
+    onLink?.(next)
     if (++links > MAX_LINKS) {
       throw Object.assign(
         new Error(

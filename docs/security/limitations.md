@@ -20,6 +20,8 @@ Overly broad filesystem write permissions can enable privilege escalation. Allow
 - System configuration directories.
 - User shell configuration files (`.bashrc`, `.zshrc`).
 
+`srt` itself starts no `bwrap` or `socat` that a command it wrapped could have written: it takes the next one on `PATH`, or fails. It knows only the write paths of its own process. A program planted by a command that ran with other write paths, or with `filesystem.disabled`, is not recognized in a later process. System program folders such as `/usr/bin` are always trusted. If commands may write those, or `PATH` holds a folder that only some configurations make writable, set `bwrapPath` and `socatPath`.
+
 ## Where the package is installed
 
 Install the package outside every allowed write path, using a global prefix outside them or `npx` run from outside the project. A copy in `<project>/node_modules/` with the project writable can be rewritten by a sandboxed command, and the next `srt` there runs the result unsandboxed.
