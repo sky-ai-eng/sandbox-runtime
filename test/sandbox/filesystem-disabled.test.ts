@@ -131,6 +131,40 @@ describe.if(isSupportedPlatform)('filesystem.disabled', () => {
     expect(result.stdout).toContain(TEST_CONTENT)
   })
 
+  it('denies what a mask cannot stand in for, and nothing else', async () => {
+    const dir = join(TEST_DIR, 'masked-dir')
+    const binary = join(TEST_DIR, 'masked-binary')
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'token'), 'dir-secret')
+    writeFileSync(binary, Buffer.from([0x73, 0xff, 0xfe]))
+    const target = join(TEST_DIR, 'beside.txt')
+    await SandboxManager.reset()
+    await SandboxManager.initialize({
+      ...baseConfig(true),
+      credentials: {
+        files: [dir, binary].map(path => ({ path, mode: 'mask' })),
+        allowPlaintextInject: true,
+      },
+    })
+
+    const wrapped = await SandboxManager.wrapWithSandbox(
+      `cat ${dir}/token; cat ${binary}; printf %s ${TEST_CONTENT} > ${target}; ` +
+        `cat ${TEST_READ_FILE}; ls /etc/ssh/ssh_config.d`,
+    )
+    const result = spawnSync(wrapped, {
+      shell: true,
+      encoding: 'utf8',
+      timeout: 10000,
+    })
+
+    const outside = spawnSync('ls', ['/etc/ssh/ssh_config.d'], {
+      encoding: 'utf8',
+    })
+    expect(result.stdout).toBe(TEST_CONTENT + outside.stdout)
+    expect(readFileSync(target, 'utf8')).toBe(TEST_CONTENT)
+    expect(readFileSync(join(dir, 'token'), 'utf8')).toBe('dir-secret')
+  })
+
   it('leaves TMPDIR untouched when disabled is true', async () => {
     await SandboxManager.reset()
     await SandboxManager.initialize(baseConfig(true))

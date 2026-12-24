@@ -3175,6 +3175,7 @@ async function wrapWithSandboxOnce(
         setEnvVars: credentialRestrictions.setEnvVars,
         maskedFileBinds: credentialRestrictions.maskedFileBinds,
         maskedFileStoreDir: credentialRestrictions.maskedFileStoreDir,
+        degradeToDenyPaths: credentialRestrictions.degradeToDenyPaths,
         enableWeakerNestedSandbox: getEnableWeakerNestedSandbox(),
         allowNestedUserNamespaces,
         allowAllUnixSockets: getAllowAllUnixSockets(),
