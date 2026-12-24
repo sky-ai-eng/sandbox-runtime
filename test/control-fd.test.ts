@@ -289,6 +289,42 @@ describe.skipIf(isWindows)('--control-fd', () => {
     expect(allStderr).toContain('updated-domain.com')
   })
 
+  // Read while the command is still being wrapped, an update replaces the
+  // rules the command is wrapped with.
+  it('should keep the settings file from being written under an update', async () => {
+    const settings = path.join(tmpDir, 'settings.json')
+    // A wrap that takes a while on Linux: the pattern is looked for in each.
+    for (let i = 0; i < 1000; i++) {
+      fs.mkdirSync(path.join(tmpDir, 'tree', String(i)), { recursive: true })
+    }
+    const writable = JSON.stringify({
+      network: { allowedDomains: [], deniedDomains: [] },
+      filesystem: {
+        denyRead: [path.join(tmpDir, 'tree/**/*.pem')],
+        allowWrite: [tmpDir],
+        denyWrite: [],
+      },
+    })
+    fs.writeFileSync(settings, writable)
+    const { child, exited, stdout } = spawnSrt(
+      [
+        ...['--settings', settings, '--control-fd', '3'],
+        ...[
+          '-c',
+          `echo x > ${tmpDir}/other && echo {} > ${settings}; echo END`,
+        ],
+      ],
+      ['inherit', 'pipe', 'pipe', 'pipe'],
+    )
+    const controlFd = child.stdio[3] as Writable
+    controlFd.write(writable + '\n')
+
+    expect(await exited).toBe(0)
+    expect(stdout.join('')).toBe('END\n')
+    expect(fs.existsSync(path.join(tmpDir, 'other'))).toBe(true)
+    expect(fs.readFileSync(settings, 'utf8')).toBe(writable)
+  })
+
   it.if(isLinux)(
     'should keep the credentials the command started with',
     async () => {

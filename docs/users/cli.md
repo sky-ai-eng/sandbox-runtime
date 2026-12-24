@@ -26,11 +26,11 @@ srt -c 'npm ci && npm test'
 
 ## The settings file
 
-`srt` reads its configuration from `~/.srt-settings.json`, or from the file named with `--settings`. [Configuration](configuration.md) describes the format.
+`srt` reads its configuration from `~/.srt-settings.json`, or from the file named with `--settings`. [Configuration](configuration.md) describes the format. On macOS and Linux, the command cannot write either file (see [Files that are always write-protected](protected-files.md)).
 
 With no file at `~/.srt-settings.json`, `srt` runs with built-in defaults: no network access, no writes outside the default write paths, and unrestricted reads.
 
-A settings file that exists but is empty, unreadable, or invalid is an error, and `srt` exits. It does not fall back to the defaults, because that would drop the file's `denyRead`, `allowRead`, and credential rules. The same applies to a file named with `--settings`, which must also exist.
+A settings file that exists but is empty, unreadable, or invalid is an error, and `srt` exits. It does not fall back to the defaults, because that would drop the file's `denyRead`, `allowRead`, and credential rules. The same applies to a file named with `--settings`, which must also exist. On Linux, an empty `~/.srt-settings.json` with mode 0444 counts as no file: bubblewrap makes one there while another `srt` runs a command that may write the home directory.
 
 A key the configuration does not define (see [Configuration](configuration.md)) makes the file invalid, whether it is misspelled or an option from a newer release. The error names each such key with its path, for example `network.allowedDomain: unknown key`.
 
