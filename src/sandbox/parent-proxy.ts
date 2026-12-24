@@ -514,10 +514,13 @@ export function isValidHost(h: string): boolean {
   const bare = stripBrackets(h)
   // Reject zone identifiers outright (see doc comment).
   if (bare.includes('%')) return false
-  if (isIP(bare)) return true
   // DNS label charset. Underscore is permitted for compatibility with real-
   // world DNS records (_dmarc, _acme-challenge, etc.).
-  return /^[A-Za-z0-9._-]+$/.test(bare)
+  if (!isIP(bare) && !/^[A-Za-z0-9._-]+$/.test(bare)) return false
+  // THREAT: a host with no canonical form (`evil.com..`, `xn--a.evil.com.`,
+  // some IPv6 literals with a dotted tail under Bun) can only be compared as
+  // spelled, which misses the deny rule for the host it reaches.
+  return canonicalizeHost(bare) !== undefined
 }
 
 /**
@@ -527,21 +530,30 @@ export function isValidHost(h: string): boolean {
  *   - inet_aton shorthand (`127.1` → `127.0.0.1`, `2130706433` → `127.0.0.1`)
  *   - hex/octal octets (`0x7f.0.0.1` → `127.0.0.1`)
  *   - IPv6 compression (`0:0:0:0:0:0:0:1` → `::1`)
- *   - trailing dots, case, brackets
+ *   - non-ASCII names (`bücher.example` → `xn--bcher-kva.example`)
+ *   - one trailing dot, case, brackets
  *
- * Returns undefined if the input is not a valid URL host.
+ * Configured patterns go through it as well; a leading `*.` is kept.
+ *
+ * Returns undefined if the input is not a valid URL host, or has an empty
+ * label (`example.com..`).
  */
 export function canonicalizeHost(h: string): string | undefined {
+  const bare = stripBrackets(h)
+  const isIPv6 = isIP(bare) === 6
+  // Each of these ends a URL's host, and the parser would drop the rest.
+  if (!isIPv6 && /[/\\?#@:]/.test(bare)) return undefined
   try {
-    const bare = stripBrackets(h)
     // WHATWG URL rejects zone IDs and most garbage; it normalizes inet_aton
     // forms and IPv6 compression. It does NOT strip trailing dots or IPv6
     // brackets from the output, so we do that ourselves.
-    const bracketed = isIP(bare) === 6 ? `[${bare}]` : bare
+    const bracketed = isIPv6 ? `[${bare}]` : bare
     const out = stripBrackets(new URL(`http://${bracketed}/`).hostname)
     // An IPv4-mapped literal connects to that IPv4 address, so it is spelled
     // as one: allow/deny entries and requests then compare equal.
-    return isIP(out) === 6 ? (mappedIPv4(out) ?? out) : out.replace(/\.$/, '')
+    if (isIP(out) === 6) return mappedIPv4(out) ?? out
+    const name = out.replace(/\.$/, '')
+    return name.split('.').includes('') ? undefined : name
   } catch {
     return undefined
   }

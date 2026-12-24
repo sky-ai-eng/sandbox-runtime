@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { SERVES_EMITTED_CONNECTIONS } from '../helpers/emitted-connections.js'
+import * as fc from 'fast-check'
 import { once } from 'node:events'
 import { unlinkSync } from 'node:fs'
 import {
@@ -277,6 +278,77 @@ function closeServer(server: Server | undefined): Promise<void> {
     server.closeAllConnections?.()
   })
 }
+
+/** A host name as a config may hold it: each character `a`, `A`, or `ａ`. */
+const nameSpelling = (name: string): fc.Arbitrary<string> =>
+  fc
+    .tuple(
+      ...[...name].map(c =>
+        /[a-z0-9.]/.test(c)
+          ? fc.constantFrom(
+              c,
+              c.toUpperCase(),
+              String.fromCharCode(c.charCodeAt(0) + 0xfee0),
+            )
+          : fc.constant(c),
+      ),
+    )
+    .map(chars => chars.join(''))
+
+/** An IPv4 address as `inet_aton` reads it: 1 to 4 parts, each in any base. */
+const ipv4Spelling = (bytes: number[]): fc.Arbitrary<string> =>
+  fc.integer({ min: 1, max: 4 }).chain(count => {
+    const last = bytes.slice(count - 1).reduce((n, b) => n * 256 + b, 0)
+    return fc
+      .tuple(
+        ...[...bytes.slice(0, count - 1), last].map(n =>
+          fc.constantFrom(
+            `${n}`,
+            `0${n.toString(8)}`,
+            `0x${n.toString(16)}`,
+            `0X00${n.toString(16).toUpperCase()}`,
+          ),
+        ),
+      )
+      .map(parts => parts.join('.'))
+  })
+
+/** One host spelled twice: as a `deniedDomains` entry and in a request. */
+const deniedHost: fc.Arbitrary<{ entry: string; request: string }> = fc.oneof(
+  fc
+    .tuple(
+      fc.array(fc.constantFrom('evil', 'a-b', '0x7f', '127', 'bücher'), {
+        minLength: 2,
+        maxLength: 4,
+      }),
+      fc.boolean(),
+    )
+    .chain(([labels, wildcard]) => {
+      const name = [...labels, 'invalid'].join('.')
+      const parent = [...labels.slice(1), 'invalid'].join('.')
+      return fc.record({
+        entry: wildcard
+          ? nameSpelling(parent).map(p => `*.${p}`)
+          : nameSpelling(name),
+        request: fc.mixedCase(
+          fc.constant(name.replace(/bücher/g, 'xn--bcher-kva')),
+        ),
+      })
+    }),
+  fc
+    .array(fc.integer({ min: 0, max: 255 }), { minLength: 4, maxLength: 4 })
+    .chain(bytes =>
+      fc.record({ entry: ipv4Spelling(bytes), request: ipv4Spelling(bytes) }),
+    ),
+  fc
+    .ipV6()
+    // Bun's URL parser refuses some with a dotted tail.
+    .filter(ip => URL.canParse(`http://[${ip}]/`))
+    .map(ip => ({
+      entry: `[${ip}]`,
+      request: new URL(`http://[${ip}]/`).hostname.toUpperCase(),
+    })),
+)
 
 describe.if(!isWindows)(
   'http-proxy: routes and dials the canonical host',
@@ -877,6 +949,92 @@ describe.if(!isWindows)(
         /^HTTP\/1\.1 200 /,
       )
       expect(mitm.connects).toEqual(['ok.mitm.invalid:443'])
+    })
+
+    it('a denied host is refused however the entry and the request spell it', async () => {
+      // Everything allowed goes to the recorder, so nothing here is dialed.
+      const { port, token } = await start({
+        allowedDomains: ['*'],
+        mitmDomains: ['*'],
+      })
+      const config = SandboxManager.getConfig()!
+      const deny = (deniedDomains: string[]): void =>
+        SandboxManager.updateConfig({
+          ...config,
+          network: { ...config.network, deniedDomains },
+        })
+      await fc.assert(
+        fc.asyncProperty(
+          deniedHost,
+          fc.constantFrom('', ':443'),
+          async ({ entry, request }, entryPort) => {
+            for (const dots of request.startsWith('[')
+              ? ['']
+              : ['', '.', '..']) {
+              const target = `${request}${dots}:443`
+              // No name has an empty label, so `..` is refused even here.
+              deny([])
+              expect(await rawConnect(port, target, token)).toMatch(
+                dots === '..' ? /^HTTP\/1\.1 403 / : /^HTTP\/1\.1 200 /,
+              )
+
+              deny([entry + entryPort])
+              mitm.connects.length = 0
+              expect(await rawConnect(port, target, token)).toMatch(
+                /^HTTP\/1\.1 403 /,
+              )
+              const get = await rawGet(port, `http://${target}/`, target, token)
+              expect(get.status).toBe(403)
+              const { rep, sock } = await socksConnect(
+                port,
+                request + dots,
+                443,
+                token,
+              )
+              sock.destroy()
+              expect(rep).toBe(0x02) // connection not allowed by ruleset
+              expect(mitm.connects).toEqual([])
+            }
+          },
+        ),
+      )
+    }, 60_000)
+
+    it('a host the URL parser refuses is refused, since no deny rule can be compared with it', async () => {
+      const { port, token } = await start({
+        allowedDomains: ['*'],
+        deniedDomains: ['*.evil.invalid', '[2001:db8:a:b::102:304]'],
+        mitmDomains: ['*'],
+      })
+      for (const host of [
+        // No punycode, but a wildcard DNS record resolves any label.
+        'xn--a.evil.invalid.',
+        'xn--a.evil.invalid',
+        // Bun's parser refuses this one, and Node's does not.
+        '[2001:db8:a:b::1.2.3.4]',
+      ]) {
+        expect(await rawConnect(port, `${host}:443`, token)).toMatch(
+          /^HTTP\/1\.1 403 /,
+        )
+      }
+      expect(mitm.connects).toEqual([])
+    })
+
+    it('a MITM domain is routed to the MITM socket however the config spells it', async () => {
+      const { port, token } = await start({
+        allowedDomains: ['127.0.0.1', 'bücher.invalid'],
+        mitmDomains: ['0x7f.1', 'BÜCHER.invalid'],
+      })
+      expect(await rawConnect(port, `127.0.0.1:${originPort}`, token)).toMatch(
+        /^HTTP\/1\.1 200 /,
+      )
+      expect(
+        await rawConnect(port, 'xn--bcher-kva.invalid:443', token),
+      ).toMatch(/^HTTP\/1\.1 200 /)
+      expect(mitm.connects).toEqual([
+        `127.0.0.1:${originPort}`,
+        'xn--bcher-kva.invalid:443',
+      ])
     })
 
     // The proxy port speaks SOCKS5 as well as HTTP. A SOCKS CONNECT to a MITM

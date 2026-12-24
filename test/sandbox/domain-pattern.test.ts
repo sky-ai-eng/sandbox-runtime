@@ -1,10 +1,16 @@
 import { describe, test, expect } from 'bun:test'
+import * as fc from 'fast-check'
 import {
   isInjectHostCoveredByAllowedDomains,
+  isValidAllowedDomainEntry,
   matchesDomainPattern,
   matchesDomainPatternWithPort,
   splitDomainPatternPort,
 } from '../../src/sandbox/domain-pattern.js'
+import {
+  canonicalizeHost,
+  isValidHost,
+} from '../../src/sandbox/parent-proxy.js'
 
 describe('matchesDomainPattern', () => {
   test('exact match is case-insensitive', () => {
@@ -18,6 +24,49 @@ describe('matchesDomainPattern', () => {
     expect(matchesDomainPattern('a.b.example.com', '*.example.com')).toBe(true)
     expect(matchesDomainPattern('example.com', '*.example.com')).toBe(false)
     expect(matchesDomainPattern('notexample.com', '*.example.com')).toBe(false)
+  })
+})
+
+describe('isValidAllowedDomainEntry', () => {
+  test('an entry that no host can match is refused', () => {
+    for (const entry of [
+      'evil.com ',
+      'evil.com,other.com',
+      'evil.com?x',
+      'user@evil.com',
+      'evil..com',
+      '1.2.3.4.5',
+      '*.0.0.1',
+      '*.*.evil.com',
+      'xn--a.evil.com',
+    ]) {
+      expect([entry, isValidAllowedDomainEntry(entry)]).toEqual([entry, false])
+    }
+  })
+
+  test('an entry that is accepted matches a host the proxy accepts', () => {
+    const text = fc.oneof(
+      fc.string({ maxLength: 8 }),
+      fc.string({ unit: 'binary', maxLength: 4 }),
+      fc.constantFrom('evil', 'xn--a', 'bücher', '0x7f', '1', '*', 'ａ', ''),
+    )
+    fc.assert(
+      fc.property(
+        fc.array(text, { minLength: 1, maxLength: 4 }),
+        fc.constantFrom('', '*.'),
+        fc.constantFrom('', ':443'),
+        (labels, wildcard, suffix) => {
+          const entry = wildcard + labels.join('.') + suffix
+          fc.pre(isValidAllowedDomainEntry(entry))
+          const { hostPattern, port = 443 } = splitDomainPatternPort(entry)
+          const host = canonicalizeHost(hostPattern)!.replace(/^\*/, 'any')
+          expect(isValidHost(host)).toBe(true)
+          expect(canonicalizeHost(host)).toBe(host)
+          expect(matchesDomainPatternWithPort(host, port, entry)).toBe(true)
+        },
+      ),
+      { numRuns: 1000 },
+    )
   })
 })
 
@@ -59,6 +108,19 @@ describe('isInjectHostCoveredByAllowedDomains', () => {
         '*.api.example.com',
       ]),
     ).toBe(false)
+  })
+
+  test('compares hosts, not their spellings', () => {
+    expect(
+      isInjectHostCoveredByAllowedDomains('Bücher.example', [
+        'xn--bcher-kva.example',
+      ]),
+    ).toBe(true)
+    expect(
+      isInjectHostCoveredByAllowedDomains('*.xn--bcher-kva.example', [
+        '*.bücher.example',
+      ]),
+    ).toBe(true)
   })
 
   test('ignores :port suffixes on allowedDomains entries', () => {

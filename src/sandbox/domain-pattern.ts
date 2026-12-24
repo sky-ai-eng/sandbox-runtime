@@ -9,7 +9,7 @@
  */
 
 import { isIP } from 'node:net'
-import { canonicalizeHost, stripBrackets } from './parent-proxy.js'
+import { canonicalizeHost, isValidHost, stripBrackets } from './parent-proxy.js'
 
 /** Drop an IPv6 zone id from an IP-literal entry; matching ignores zones. */
 function dropZone(host: string): string {
@@ -81,6 +81,11 @@ function parsePortSuffix(suffix: string): number | undefined {
  * protocols, paths, ports, and overly broad wildcards.
  */
 export function isValidDomainPattern(val: string): boolean {
+  // An entry no request's host can equal (`evil.com,other.com`, a stray space)
+  // would be a rule that never matches.
+  const host = canonicalizeHost(val)?.replace(/^\*\./, '')
+  if (host === undefined || !isValidHost(host)) return false
+
   // A bare IPv6 literal as produced by splitDomainPatternPort for a
   // bracketed entry (`[::1]`, `[2001:db8::1]:443` -> `::1`, `2001:db8::1`).
   // Whether the *raw* entry was bracketed is enforced separately
@@ -163,7 +168,8 @@ export function ipLiteralRules(
 ): Array<{ range: string; port?: number }> {
   return entries.flatMap(entry => {
     const { hostPattern, port } = splitDomainPatternPort(entry)
-    return isIP(hostPattern) ? [{ range: hostPattern, port }] : []
+    const range = canonicalizeHost(hostPattern) ?? hostPattern
+    return isIP(range) ? [{ range, port }] : []
   })
 }
 
@@ -179,7 +185,11 @@ export function stripDomainPatternPort(pattern: string): string {
  *   - `*` matches everything (deny-all; the schema only accepts this in
  *     deniedDomains).
  *   - `*.example.com` matches any strict subdomain of example.com.
- *   - anything else matches exactly (case-insensitive).
+ *   - anything else matches exactly.
+ *
+ * `hostname` is in canonical form ({@link canonicalizeHost}). The pattern is
+ * put in that form here, so an entry matches however it is spelled (`127.1`,
+ * `*.Bücher.example`).
  *
  * Wildcard suffix matching is refused for IP literals so an IPv6 zone-ID
  * payload like `::ffff:1.2.3.4%x.allowed.com` cannot pass `.endsWith()`
@@ -192,12 +202,12 @@ export function matchesDomainPattern(
 ): boolean {
   const h = hostname.toLowerCase()
   if (pattern === '*') return true
-  if (pattern.startsWith('*.')) {
+  const p = canonicalizeHost(pattern)
+  if (p?.startsWith('*.')) {
     if (isIP(stripBrackets(h))) return false
-    const baseDomain = pattern.substring(2).toLowerCase()
-    return h.endsWith('.' + baseDomain)
+    return h.endsWith(p.slice(1))
   }
-  return h === pattern.toLowerCase()
+  return h === p
 }
 
 /**
@@ -236,14 +246,11 @@ export function isInjectHostCoveredByAllowedDomains(
   injectHost: string,
   allowedDomains: readonly string[],
 ): boolean {
-  const allowedHosts = allowedDomains.map(stripDomainPatternPort)
-  if (!injectHost.startsWith('*.')) {
-    return allowedHosts.some(p => matchesDomainPattern(injectHost, p))
-  }
-  const injectBase = injectHost.slice(2).toLowerCase()
-  return allowedHosts.some(p => {
-    if (!p.startsWith('*.')) return false
-    const allowedBase = p.slice(2).toLowerCase()
-    return injectBase === allowedBase || injectBase.endsWith('.' + allowedBase)
-  })
+  const host = canonicalizeHost(injectHost)
+  if (host === undefined) return false
+  // `*.api.github.com` ends in `.github.com` as each host it stands for does,
+  // so one comparison serves an exact `injectHost` and a wildcard.
+  return allowedDomains.some(p =>
+    matchesDomainPattern(host, stripDomainPatternPort(p)),
+  )
 }
