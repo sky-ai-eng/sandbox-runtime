@@ -10,8 +10,10 @@ A blocked file operation fails with a permission error, usually `EPERM` (`Operat
 
 ```bash
 # View sandbox violations in real-time
-log stream --predicate 'process == "sandbox-exec"' --style syslog
+/usr/bin/log stream --predicate 'eventMessage CONTAINS "CMD64_"' --style compact
 ```
+
+Name `log` by its path: in zsh, `log` alone is a builtin of the shell. Each violation is followed by a line that starts with `CMD64_` and holds the base64 of its [attribution key](library.md#violation-attribution).
 
 ### Linux
 

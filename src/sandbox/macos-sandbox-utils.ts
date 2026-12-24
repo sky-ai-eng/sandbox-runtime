@@ -12,6 +12,10 @@ import {
   packagedMacOSSessionHelper,
 } from './macos-session.js'
 import {
+  createViolationLogReader,
+  type LoggedDenial,
+} from './macos-violation-log.js'
+import {
   normalizePathForSandbox,
   generateProxyEnvVars,
   buildPosixGitSafeDirEnv,
@@ -2167,74 +2171,56 @@ export function startMacOSSandboxLogMonitor(
    *  bytes it arrived as. */
   resolveCommandText: (decodedKey: string) => string,
 ): () => void {
-  // Pre-compile regex patterns for better performance
-  const cmdExtractRegex = /CMD64_(.+?)_END/
-  const sandboxExtractRegex = /Sandbox:\s+(.+)$/
-
   // Stream and filter kernel logs for all sandbox violations
   // We can't filter by specific logTag since it's dynamic per command
-  const logProcess = spawn('log', [
+  // THREAT: a sandboxed command can write a `log` of its own into a directory
+  // on the caller's PATH, such as node_modules/.bin. Looked up by name, it
+  // would run here, outside the sandbox.
+  const logProcess = spawn('/usr/bin/log', [
     'stream',
     '--predicate',
     `(eventMessage ENDSWITH "${sessionSuffix}")`,
     '--style',
-    'compact',
+    'ndjson',
   ])
 
-  logProcess.stdout?.on('data', (data: Buffer) => {
-    const lines = data.toString().split('\n')
-
-    // Get violation and command lines
-    const violationLine = lines.find(
-      line => line.includes('Sandbox:') && line.includes('deny'),
-    )
-    const commandLine = lines.find(line => line.startsWith('CMD64_'))
-
-    if (!violationLine) return
-
-    // Extract violation details
-    const sandboxMatch = violationLine.match(sandboxExtractRegex)
-    if (!sandboxMatch?.[1]) return
-
-    const violationDetails = sandboxMatch[1]
-
-    // Try to get command
+  const report = ({ details, encodedCommand }: LoggedDenial): void => {
     let command: string | undefined
-    let encodedCommand: string | undefined
-    if (commandLine) {
-      const cmdMatch = commandLine.match(cmdExtractRegex)
-      encodedCommand = cmdMatch?.[1]
-      if (encodedCommand) {
-        try {
-          command = resolveCommandText(decodeSandboxedCommand(encodedCommand))
-        } catch {
-          // Failed to decode, continue without command
-        }
+    if (encodedCommand) {
+      try {
+        command = resolveCommandText(decodeSandboxedCommand(encodedCommand))
+      } catch {
+        // Failed to decode, continue without command
       }
     }
 
-    // Always filter out noisey violations
+    // Always filter out noisey violations. Every process that starts is refused
+    // kern.iossupportversion (measured on macOS 27.0) and runs on without it:
+    // recorded, a command that starts a hundred would fill the store with them.
     if (
-      violationDetails.includes('mDNSResponder') ||
-      violationDetails.includes('mach-lookup com.apple.diagnosticd') ||
-      violationDetails.includes('mach-lookup com.apple.analyticsd')
+      details.includes('sysctl-read kern.iossupportversion') ||
+      details.includes('mDNSResponder') ||
+      details.includes('mach-lookup com.apple.diagnosticd') ||
+      details.includes('mach-lookup com.apple.analyticsd')
     ) {
       return
     }
 
     // Check if we should ignore this violation
-    if (shouldIgnoreViolation(violationDetails, command, ignoreViolations)) {
+    if (shouldIgnoreViolation(details, command, ignoreViolations)) {
       return
     }
 
     // Not ignored - report the violation
     callback({
-      line: violationDetails,
+      line: details,
       command,
       encodedCommand,
       timestamp: new Date(), // We could parse the timestamp from the log but this feels more reliable
     })
-  })
+  }
+
+  logProcess.stdout?.on('data', createViolationLogReader(sessionSuffix, report))
 
   logProcess.stderr?.on('data', (data: Buffer) => {
     logForDebugging(`[Sandbox Monitor] Log stream stderr: ${data.toString()}`)
