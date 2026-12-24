@@ -147,6 +147,8 @@ import {
   MACOS_DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
 } from './sandbox-utils.js'
 import { ownInstallWarning } from './own-files.js'
+import { noteSessionWrites, plainShells } from './host-programs.js'
+import { removeSocketDir, socketDirs } from './socket-dirs.js'
 import {
   SandboxViolationStore,
   sanitizeDenialReason,
@@ -505,15 +507,8 @@ function registerCleanup(): void {
     if (mitmCA) disposeMitmCASync(mitmCA)
     muxProxyServer?.removeBackendSocketSync()
     maskedFileStore.dispose()
-    // A bridge told to end removes its own socket, but not every time.
     const bridge = managerContext?.linuxBridge
-    for (const path of [bridge?.httpSocketPath, bridge?.socksSocketPath]) {
-      try {
-        if (path) fs.rmSync(path, { force: true })
-      } catch {
-        // Best effort: an 'exit' handler must not throw.
-      }
-    }
+    if (bridge) removeSocketDir(bridge.socketDir)
   })
   process.once('SIGINT', cleanupHandler)
   process.once('SIGTERM', cleanupHandler)
@@ -1345,6 +1340,9 @@ async function initializeSteps(
       ? createMitmCA(tlsTerminate)
       : undefined
 
+  // Before anything is looked for on PATH, which starts with the dependencies.
+  noteConfigWrites()
+
   // Check dependencies
   const deps = await checkDependenciesAsync(undefined, {
     windowsMxcSdk: mxcSdk,
@@ -1950,6 +1948,7 @@ function checkDependenciesCommon():
       seccompConfig: config?.seccomp,
       bwrapPath: config?.bwrapPath,
       socatPath: config?.socatPath,
+      allowAllUnixSockets: getAllowAllUnixSockets(),
     })
     errors.push(...linuxDeps.errors)
     warnings.push(...linuxDeps.warnings)
@@ -2420,6 +2419,18 @@ function getFsReadConfig(): FsReadRestrictionConfig {
       config.filesystem.denyRead,
       config.filesystem.allowRead,
     ),
+  }
+}
+
+/** Has program lookups go by the write paths of the configuration there is. */
+function noteConfigWrites(): void {
+  if (getPlatform() === 'windows') return
+  try {
+    noteSessionWrites(
+      config?.filesystem.disabled ? undefined : getFsWriteConfig(),
+    )
+  } catch {
+    // Paths that cannot be read are refused at the wrap.
   }
 }
 
@@ -3112,6 +3123,15 @@ async function wrapWithSandboxOnce(
   // walk and this check, and the wrap then starts over once more.
   if (movedOn()) return startOver()
 
+  // Not before the wait above: a wrap that starts while initialize() runs finds
+  // no directory of theirs yet, and its command would have them to write.
+  if (writeConfig) {
+    writeConfig.literalDenyWithinAllow = [
+      ...(writeConfig.literalDenyWithinAllow ?? []),
+      ...socketDirs(),
+    ]
+  }
+
   // Check custom config to allow pseudo-terminal (can be applied dynamically)
   const allowPty = customConfig?.allowPty ?? config?.allowPty
   const allowSysctlRead =
@@ -3250,9 +3270,10 @@ async function wrapWithSandboxOnce(
  * — the sandboxed child gets a fresh `srt-sandbox` profile env with
  * only the `--env` overlay baked into `argv` (see
  * {@link wrapCommandWithSandboxWindows}). On
- * macOS/Linux `argv` is `[binShell, '-c', <wrapWithSandbox result>]`
- * (proxy env is baked into that command) and `env` is the unchanged
- * `process.env`, so callers can spawn uniformly across platforms.
+ * macOS/Linux `argv` is a shell of this package's choice that runs the
+ * {@link wrapWithSandbox} result (proxy env is baked into that command, and so
+ * is `binShell`) and `env` is the unchanged `process.env`, so callers can spawn
+ * uniformly across platforms.
  *
  * @param cwd the working directory the caller will spawn the result
  *   with. On Windows the child's cwd is whatever the caller passes
@@ -3449,8 +3470,13 @@ async function wrapWithSandboxArgv(
     abortSignal,
     options,
   )
-  const shell = binShell ?? '/bin/bash'
-  return { argv: [shell, '-c', wrapped], env: process.env }
+  // THREAT: this shell is on the host, and one named by its bare name is
+  // whatever a command left on PATH under that name. It only starts the
+  // sandbox, which runs the command with `binShell`. A command that needed no
+  // sandbox comes back as it was, for `binShell` itself.
+  const shell =
+    wrapped === command ? [binShell ?? '/bin/bash', '-c'] : plainShells()[0]!
+  return { argv: [...shell, wrapped], env: process.env }
 }
 
 /**
@@ -3708,6 +3734,7 @@ function updateConfig(newConfig: SandboxRuntimeConfig): void {
   config = structuredClone({ ...newConfig, network: rest })
   config.network.filterRequest = filterRequest
   configInstalls++
+  noteConfigWrites()
   resolvedAddressGuard = nextGuard
   // Re-resolve parent proxy so hot-reload picks up changes. Note: the proxy
   // servers capture `parentProxy` by value at creation, so changes here take
@@ -3887,12 +3914,8 @@ async function reset(): Promise<void> {
   }
 
   if (managerContext?.linuxBridge) {
-    const {
-      httpSocketPath,
-      socksSocketPath,
-      httpBridgeProcess,
-      socksBridgeProcess,
-    } = managerContext.linuxBridge
+    const { socketDir, httpBridgeProcess, socksBridgeProcess } =
+      managerContext.linuxBridge
 
     // Kill both bridges and wait for them to exit
     await Promise.all([
@@ -3900,28 +3923,7 @@ async function reset(): Promise<void> {
       killBridgeProcess(socksBridgeProcess, 'SOCKS'),
     ])
 
-    // Clean up sockets
-    if (httpSocketPath) {
-      try {
-        fs.rmSync(httpSocketPath, { force: true })
-        logForDebugging('Cleaned up HTTP socket')
-      } catch (err) {
-        logForDebugging(`HTTP socket cleanup error: ${err}`, {
-          level: 'error',
-        })
-      }
-    }
-
-    if (socksSocketPath) {
-      try {
-        fs.rmSync(socksSocketPath, { force: true })
-        logForDebugging('Cleaned up SOCKS socket')
-      } catch (err) {
-        logForDebugging(`SOCKS socket cleanup error: ${err}`, {
-          level: 'error',
-        })
-      }
-    }
+    removeSocketDir(socketDir)
   }
 
   // Close servers in parallel (only if they exist, i.e., were started by us)
