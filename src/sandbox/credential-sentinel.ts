@@ -41,11 +41,30 @@ function mintSentinel(realValue: string): string {
 /** Predicate matching a destination host against one injectHosts pattern. */
 export type HostMatcher = (host: string, pattern: string) => boolean
 
+/**
+ * Host patterns a credential is injected at, or what gives them at each
+ * request: undefined once the credential is no longer masked.
+ */
+export type InjectHosts =
+  | readonly string[]
+  | (() => readonly string[] | undefined)
+
+/** `hosts` as they are now. */
+export const hostsNow = (hosts: InjectHosts): readonly string[] | undefined =>
+  typeof hosts === 'function' ? hosts() : hosts
+
+/** Whether `hosts` cover `destHost` now. */
+export const injectsAt = (
+  hosts: InjectHosts,
+  destHost: string,
+  matches: HostMatcher,
+): boolean => hostsNow(hosts)?.some(p => matches(destHost, p)) ?? false
+
 interface SentinelEntry {
   readonly name: string
   readonly sentinel: string
   realValue: string
-  injectHosts: readonly string[]
+  injectHosts: InjectHosts
 }
 
 /**
@@ -82,11 +101,7 @@ export class SentinelRegistry {
    * sentinel un-length-matched; body substitution then re-frames as chunked
    * rather than trusting a stale Content-Length.)
    */
-  register(
-    name: string,
-    realValue: string,
-    injectHosts: readonly string[],
-  ): string {
+  register(name: string, realValue: string, injectHosts: InjectHosts): string {
     return this.registerWithSentinel(
       name,
       mintSentinel(realValue),
@@ -121,7 +136,7 @@ export class SentinelRegistry {
     name: string,
     sentinel: string,
     realValue: string,
-    injectHosts: readonly string[],
+    injectHosts: InjectHosts,
   ): string {
     const existing = this.byName.get(name)
     if (existing !== undefined) {
@@ -152,7 +167,7 @@ export class SentinelRegistry {
   namesInjectableAt(destHost: string, matches: HostMatcher): string[] {
     const names: string[] = []
     for (const e of this.byName.values()) {
-      if (e.injectHosts.some(p => matches(destHost, p))) names.push(e.name)
+      if (injectsAt(e.injectHosts, destHost, matches)) names.push(e.name)
     }
     return names
   }
@@ -170,7 +185,7 @@ export class SentinelRegistry {
   ): SentinelBufferPair[] {
     const pairs: SentinelBufferPair[] = []
     for (const e of this.bySentinel.values()) {
-      if (!e.injectHosts.some(p => matches(destHost, p))) continue
+      if (!injectsAt(e.injectHosts, destHost, matches)) continue
       pairs.push({
         sentinel: Buffer.from(e.sentinel),
         realValue: Buffer.from(e.realValue),
@@ -239,7 +254,7 @@ export class SentinelRegistry {
     let out = s
     for (const e of this.bySentinel.values()) {
       if (!out.includes(e.sentinel)) continue
-      if (!e.injectHosts.some(p => matches(destHost, p))) continue
+      if (!injectsAt(e.injectHosts, destHost, matches)) continue
       out = out.split(e.sentinel).join(e.realValue)
     }
     return out
