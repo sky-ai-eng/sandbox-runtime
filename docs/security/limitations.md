@@ -42,6 +42,17 @@ With these allowed, a sandboxed command can launch arbitrary applications with n
 
 Scripting already-running applications through Apple Events is also gated by macOS TCC automation consent, but launching through `open` is not. Enable this only when commands inside the sandbox need to open URLs or applications.
 
+## Mach services (macOS)
+
+A service listed in `network.allowMachLookup` runs outside the sandbox, and the command can ask it for anything it does for the user's programs. `"*"` opens every service.
+
+A name listed in `network.allowMachRegister` lets the command stand in for the program that normally has it:
+
+- A process outside the sandbox that looks the name up reaches the command, and what it sends goes to the command.
+- A command that takes the name first keeps it from the program outside. A command that may register `org.chromium.Chromium.MachPortRendezvousServer.*` can take the names of browsers that have not started yet, and a Chromium outside the sandbox then ends at startup (measured on macOS 27.0). The names stay taken until the processes that hold them exit, including any the command leaves running in the background.
+
+List the narrowest prefix that works, and no name whose callers send it secrets. Names under `com.apple.` and `org.h5l.` cannot be listed. A name of macOS's own that has neither prefix can be, such as `mul-xpc (Apple)_OpenStep`, a spelling service.
+
 ## Other processes (macOS)
 
 On macOS, a sandboxed command sees every process's pid, parent, uid, and 16-character name, through `kern.proc.all`, which the profile allows because psutil and other tools list processes with it. It cannot read another process's arguments, environment, path, working directory, or open files. See [Processes](../platforms/macos.md#processes).

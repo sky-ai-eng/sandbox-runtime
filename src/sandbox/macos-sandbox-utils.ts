@@ -48,7 +48,10 @@ import type {
   FsReadRestrictionConfig,
   FsWriteRestrictionConfig,
 } from './sandbox-schemas.js'
-import type { IgnoreViolationsConfig } from './sandbox-config.js'
+import {
+  APPLE_MACH_NAME_PREFIXES,
+  type IgnoreViolationsConfig,
+} from './sandbox-config.js'
 
 export interface MacOSSandboxParams {
   command: string
@@ -75,6 +78,7 @@ export interface MacOSSandboxParams {
   allowLocalBinding?: boolean
   allowLocalPorts?: number[]
   allowMachLookup?: string[]
+  allowMachRegister?: string[]
   readConfig: FsReadRestrictionConfig | undefined
   writeConfig: FsWriteRestrictionConfig | undefined
   /**
@@ -1494,6 +1498,57 @@ function generateWriteRules(
   return rules
 }
 
+/** The filter for a Mach service name, or for a prefix that ends in `*`. */
+function machNameFilter(name: string): string {
+  return name.endsWith('*')
+    ? `(global-name-prefix ${escapePath(name.slice(0, -1))})`
+    : `(global-name ${escapePath(name)})`
+}
+
+type MachNames = Pick<
+  MacOSSandboxParams,
+  'allowMachLookup' | 'allowMachRegister'
+>
+
+/** The names a command may register and that no lookup entry covers. */
+function machNamesWithoutLookup({
+  allowMachLookup = [],
+  allowMachRegister = [],
+}: MachNames): string[] {
+  return allowMachRegister.filter(name => {
+    const text = name.endsWith('*') ? name.slice(0, -1) : name
+    return !allowMachLookup.some(
+      entry =>
+        entry === name ||
+        (entry.endsWith('*') && text.startsWith(entry.slice(0, -1))),
+    )
+  })
+}
+
+/**
+ * Warns about names a command may register but not look up. That is a valid
+ * configuration, for a service that only programs outside the sandbox use,
+ * but Chromium under it starts child processes without end and never answers.
+ * With `previous`, warns only about names it did not already have.
+ */
+export function warnMachNamesWithoutLookup(
+  network: MachNames,
+  previous: MachNames = {},
+): void {
+  const known = new Set(machNamesWithoutLookup(previous))
+  const names = machNamesWithoutLookup(network).filter(n => !known.has(n))
+  if (names.length === 0) return
+  const msg =
+    `[sandbox-runtime] WARNING: network.allowMachRegister lists ` +
+    `${names.map(n => `"${n}"`).join(', ')}, which no entry of ` +
+    `network.allowMachLookup covers. Commands can register such a name but ` +
+    `not look it up, and a program whose processes find each other by name, ` +
+    `such as Chromium, hangs. If the command needs that, list the name in ` +
+    `network.allowMachLookup too.`
+  console.warn(msg)
+  logForDebugging(msg, { level: 'warn' })
+}
+
 /**
  * Generate complete sandbox profile
  */
@@ -1509,6 +1564,7 @@ function generateSandboxProfile({
   allowLocalBinding,
   allowLocalPorts = [],
   allowMachLookup,
+  allowMachRegister,
   allowPty,
   allowGitConfig = false,
   allowGitmodules = false,
@@ -1530,6 +1586,7 @@ function generateSandboxProfile({
   allowLocalBinding?: boolean
   allowLocalPorts?: number[]
   allowMachLookup?: string[]
+  allowMachRegister?: string[]
   allowPty?: boolean
   allowGitConfig?: boolean
   allowGitmodules?: boolean
@@ -1611,10 +1668,26 @@ function generateSandboxProfile({
     ...(allowMachLookup && allowMachLookup.length > 0
       ? [
           '; User-specified XPC/Mach services',
-          ...allowMachLookup.map(name =>
-            name.endsWith('*')
-              ? `(allow mach-lookup (global-name-prefix ${escapePath(name.slice(0, -1))}))`
-              : `(allow mach-lookup (global-name ${escapePath(name)}))`,
+          ...allowMachLookup.map(
+            name => `(allow mach-lookup ${machNameFilter(name)})`,
+          ),
+        ]
+      : []),
+    ...(allowMachRegister && allowMachRegister.length > 0
+      ? [
+          '; User-specified Mach services the command may offer',
+          ...allowMachRegister.map(
+            name => `(allow mach-register ${machNameFilter(name)})`,
+          ),
+          // THREAT: a command could otherwise offer a service under the name
+          // of one of macOS's own, for the user's other programs to find. On
+          // macOS 27.0 the login session lets a process register
+          // com.apple.SecurityServer, although the system has a service of
+          // that name. The configuration schema refuses these names, but
+          // initialize() does not run it.
+          ...APPLE_MACH_NAME_PREFIXES.map(
+            prefix =>
+              `(deny mach-register (global-name-prefix ${escapePath(prefix)}) (with message "${logTag}"))`,
           ),
         ]
       : []),
@@ -1670,6 +1743,9 @@ function generateSandboxProfile({
     '  (sysctl-name "kern.bootargs")',
     '  (sysctl-name "kern.clockrate")',
     '  (sysctl-name "kern.hostname")',
+    // Whether the machine is a virtual one. Chrome ends at startup when the
+    // read is refused.
+    '  (sysctl-name "kern.hv_vmm_present")',
     '  (sysctl-name "kern.maxfiles")',
     '  (sysctl-name "kern.maxfilesperproc")',
     '  (sysctl-name "kern.maxproc")',
@@ -1916,6 +1992,7 @@ export function wrapCommandWithSandboxMacOS(
     allowLocalBinding,
     allowLocalPorts,
     allowMachLookup,
+    allowMachRegister,
     readConfig,
     writeConfig,
     unsetEnvVars,
@@ -1996,6 +2073,7 @@ export function wrapCommandWithSandboxMacOS(
     allowLocalBinding,
     allowLocalPorts,
     allowMachLookup,
+    allowMachRegister,
     allowPty,
     allowGitConfig,
     allowGitmodules,
@@ -2157,6 +2235,33 @@ export function wrapCommandWithSandboxMacOS(
 }
 
 /**
+ * Whether a denial is one that ordinary programs cause many times over and run
+ * on without. Recorded, they would push every other violation out of the
+ * store: each process that starts is refused kern.iossupportversion, and one
+ * start of headless Chromium recorded 122 reads of a volume's free space and
+ * of network hardware addresses among its 160 violations (measured on macOS
+ * 27.0).
+ *
+ * THREAT: the patterns match the operation and its whole target, taken from
+ * after the first `deny(N)`. A command chooses the paths it is denied, and
+ * could otherwise keep a denied write out of the store by putting one of these
+ * texts in the file's name.
+ */
+function isRepeatedDenial(details: string): boolean {
+  const verdict = /\(\d+\) deny\(\d+\) /.exec(details)
+  if (!verdict) return false
+  const operation = details.slice(verdict.index + verdict[0].length)
+  return REPEATED_DENIALS.some(pattern => pattern.test(operation))
+}
+
+const REPEATED_DENIALS = [
+  /^sysctl-read kern\.iossupportversion$/,
+  /^system-info (vfs\.disk-space|net\.link\.addr)$/,
+  /^mach-lookup com\.apple\.(diagnosticd|analyticsd|mDNSResponder)[\w.]*$/,
+  /^network-outbound \/private\/var\/run\/mDNSResponder$/,
+]
+
+/**
  * Start monitoring macOS system logs for sandbox violations
  * Look for sandbox-related kernel deny events ending in {logTag}
  */
@@ -2194,15 +2299,7 @@ export function startMacOSSandboxLogMonitor(
       }
     }
 
-    // Always filter out noisey violations. Every process that starts is refused
-    // kern.iossupportversion (measured on macOS 27.0) and runs on without it:
-    // recorded, a command that starts a hundred would fill the store with them.
-    if (
-      details.includes('sysctl-read kern.iossupportversion') ||
-      details.includes('mDNSResponder') ||
-      details.includes('mach-lookup com.apple.diagnosticd') ||
-      details.includes('mach-lookup com.apple.analyticsd')
-    ) {
+    if (isRepeatedDenial(details)) {
       return
     }
 

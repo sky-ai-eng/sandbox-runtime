@@ -131,6 +131,19 @@ Refusals are recorded as violations.
 
 Unix sockets are blocked by default. On Linux, blocking uses seccomp (x64 and arm64 only). Without it, sockets are unrestricted, with a warning. See [Unix socket blocking](../platforms/linux.md#unix-socket-blocking) for what the filter does not cover.
 
+## Mach services (macOS)
+
+| Setting                       | Meaning                                                                  |
+| ----------------------------- | ------------------------------------------------------------------------ |
+| `allowMachLookup: string[]`   | Services the command may look up by name, and so send messages to        |
+| `allowMachRegister: string[]` | Names the command may register, to offer a service that others can reach |
+
+macOS programs reach each other's services by name. By default a command can look up only the few services of macOS that common tools need, and can register no name. An entry is a name, or a prefix that ends in `*`, such as `com.example.*`. Linux and Windows ignore both settings.
+
+Neither setting includes the other. A program whose processes find each other by name, such as [Chromium](../platforms/macos.md#chromium-playwright-and-puppeteer), needs the name in both. `srt` prints a warning when a name in `allowMachRegister` is not covered by `allowMachLookup`.
+
+`allowMachRegister` refuses names under `com.apple.` and `org.h5l.`, the prefixes of macOS's own services. An entry that starts with one, or a wildcard that covers one, such as `com.*` or `*`, fails validation. For what a listed name gives a command, see [Limitations](../security/limitations.md#mach-services-macos).
+
 ## git over SSH (macOS and Linux)
 
 `ssh` reads no proxy variable, so `srt` sets `GIT_SSH_COMMAND` to an `ssh` whose `ProxyCommand` opens an HTTP CONNECT through the proxy (`socat` on Linux, a `/bin/sh` script around `/usr/bin/nc` on macOS). The destination is held to `allowedDomains` and `deniedDomains` like any other: `github.com` admits port 22, and `github.com:443` does not. On macOS, a refusal prints one line before the output of `ssh`, such as `sandbox proxy: github.com:22: 403 host is not on the allow list`. On Linux, `socat` 1.8.1 prints the reason and 1.8.0 prints nothing. To authenticate, `ssh` needs its agent's socket in `allowUnixSockets` and its keys readable. An `ssh` that git does not start is not covered.
