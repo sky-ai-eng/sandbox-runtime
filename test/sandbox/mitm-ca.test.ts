@@ -1,4 +1,11 @@
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
+import {
+  describe,
+  test,
+  expect,
+  beforeAll,
+  afterAll,
+  afterEach,
+} from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import {
   existsSync,
@@ -20,7 +27,9 @@ import {
   validateCaPair,
 } from '../../src/sandbox/mitm-ca.js'
 import { mintLeafCert } from '../../src/sandbox/mitm-leaf.js'
+import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 import { whichSync } from '../../src/utils/which.js'
+import { isLinux, isMacOS } from '../helpers/platform.js'
 
 // Committed test-only CA — see test/fixtures/tls-terminate/README.md.
 const FIXTURE_DIR = join(import.meta.dir, '..', 'fixtures', 'tls-terminate')
@@ -445,5 +454,86 @@ describe('mitm-ca: extraCaCertPaths', () => {
     } finally {
       await disposeMitmCA(ca)
     }
+  })
+})
+
+describe('mitm-ca: a private key beside a certificate', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'srt-ca-key-'))
+  const file = (name: string, content: string): string => {
+    const path = join(scratch, name)
+    writeFileSync(path, content)
+    return path
+  }
+  const relabeled = (label: string): string =>
+    certPem.trim().replaceAll(' CERTIFICATE-', ` ${label}-`)
+  const combined = file('combined.pem', certPem + keyPem)
+  const hostExtra = process.env.NODE_EXTRA_CA_CERTS
+
+  function restoreHostExtra(): void {
+    if (hostExtra === undefined) delete process.env.NODE_EXTRA_CA_CERTS
+    else process.env.NODE_EXTRA_CA_CERTS = hostExtra
+  }
+
+  afterEach(restoreHostExtra)
+
+  afterAll(() => {
+    rmSync(scratch, { recursive: true, force: true })
+  })
+
+  const bundleOf = (opts: Parameters<typeof createMitmCA>[0]): string => {
+    const ca = createMitmCA(opts)
+    try {
+      return readFileSync(ca.trustBundlePath, 'utf8')
+    } finally {
+      disposeMitmCASync(ca)
+    }
+  }
+
+  test('NODE_EXTRA_CA_CERTS: only its certificates reach the trust bundle', () => {
+    const certs = ['X509 CERTIFICATE', 'TRUSTED CERTIFICATE'].map(relabeled)
+    process.env.NODE_EXTRA_CA_CERTS = file(
+      'extra.pem',
+      [certPem, keyPem, ...certs].join('\n'),
+    )
+    const bundle = bundleOf({})
+    for (const cert of [certPem.trim(), ...certs]) {
+      expect(bundle).toContain(cert)
+    }
+    expect(bundle).not.toContain('PRIVATE KEY')
+  })
+
+  test('caCertPath: only its certificates reach the trust bundle', () => {
+    delete process.env.NODE_EXTRA_CA_CERTS
+    const bundle = bundleOf({ caCertPath: combined, caKeyPath: keyPath })
+    expect(bundle.startsWith(certPem.trim())).toBe(true)
+    expect(bundle).not.toContain('PRIVATE KEY')
+  })
+
+  describe.if(isLinux || isMacOS)('in the sandbox', () => {
+    afterEach(() => SandboxManager.reset())
+
+    async function stdoutIn(
+      command: string,
+      tlsTerminate: { caCertPath?: string; caKeyPath?: string },
+      denyRead: string[],
+    ): Promise<string> {
+      await SandboxManager.initialize({
+        network: { allowedDomains: [], deniedDomains: [], tlsTerminate },
+        filesystem: { denyRead, allowWrite: [], denyWrite: [] },
+      })
+      const wrapped = await SandboxManager.wrapWithSandbox(command)
+      return spawnSync(wrapped, { shell: true, encoding: 'utf8' }).stdout
+    }
+
+    test('NODE_EXTRA_CA_CERTS denied for reading: its key is not in the trust bundle', async () => {
+      process.env.NODE_EXTRA_CA_CERTS = combined
+      const stdout = await stdoutIn(
+        `cat '${combined}'; grep 'PRIVATE KEY' "$SSL_CERT_FILE"; ` +
+          `head -c 10 "$SSL_CERT_FILE"`,
+        {},
+        [combined],
+      )
+      expect(stdout).toBe('-----BEGIN')
+    }, 20000)
   })
 })

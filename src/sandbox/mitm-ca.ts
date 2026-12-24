@@ -28,12 +28,14 @@ const getTBSCertificate = (
 ).getTBSCertificate
 
 /**
- * Matches one PEM CERTIFICATE block. Used to extract just the certificates
- * out of files listed in tlsTerminate.extraCaCertPaths before they are
- * copied into the (world-readable) trust bundle.
+ * Matches one PEM certificate block, under each label OpenSSL reads one by.
+ *
+ * THREAT: the sandbox can read the trust bundle. Only what this matches is
+ * copied into it, because a CA file can hold a private key beside its
+ * certificate, and the file itself may be denied to the sandbox.
  */
 const PEM_CERT_BLOCK =
-  /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g
+  /-----BEGIN ((?:X509 |TRUSTED )?CERTIFICATE)-----[\s\S]*?-----END \1-----/g
 
 export type MitmCA = {
   certPath: string
@@ -249,12 +251,15 @@ function writeTrustBundle(
   caCertPem: string,
   extraCaCertPaths?: string[],
 ): string {
-  const parts = [caCertPem.trim(), ...rootCertificates]
+  const parts = [
+    ...(caCertPem.match(PEM_CERT_BLOCK) ?? []),
+    ...rootCertificates,
+  ]
   // Honour extra roots the parent process trusts (e.g. a corporate CA).
   const extra = process.env.NODE_EXTRA_CA_CERTS
   if (extra) {
     try {
-      parts.push(readFileSync(extra, 'utf8').trim())
+      parts.push(...(readFileSync(extra, 'utf8').match(PEM_CERT_BLOCK) ?? []))
     } catch {
       // Missing/unreadable NODE_EXTRA_CA_CERTS: ignore, same as Node does.
     }
@@ -276,9 +281,6 @@ function writeTrustBundle(
       )
       continue
     }
-    // Append only the CERTIFICATE blocks. The bundle is world-readable
-    // (0o644) and handed to the sandboxed child, so anything else the file
-    // carries (e.g. the key of a combined cert+key PEM) must not be copied.
     const certs = raw.match(PEM_CERT_BLOCK)
     if (!certs) {
       logForDebugging(
