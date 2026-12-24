@@ -24,6 +24,10 @@ import {
 } from './credential-mask-files.js'
 import { buildMaskedEnvVars } from './credential-mask-env.js'
 import {
+  injectHostsNow,
+  type WithInjectHosts,
+} from './credential-inject-hosts.js'
+import {
   AwsPairRegistry,
   createSigv4Planner,
   registerAwsPairs,
@@ -40,8 +44,10 @@ import {
 import { logForDebugging } from '../utils/debug.js'
 import { getPlatform, getWslVersion } from '../utils/platform.js'
 import * as fs from 'fs'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type {
+  CredentialEnvVarConfig,
+  CredentialFileConfig,
   CredentialsConfig,
   FilesystemPathEntry,
   RipgrepConfig,
@@ -160,7 +166,6 @@ import {
   isValidAllowedDomainEntry,
   matchesDomainPattern,
   matchesDomainPatternWithPort,
-  stripDomainPatternPort,
 } from './domain-pattern.js'
 import type { ChildProcess } from 'node:child_process'
 import type { DirectLookup, ResolvedParentProxy } from './parent-proxy.js'
@@ -903,8 +908,9 @@ async function filterNetworkRequest(
 
 /**
  * Build the header-mutation callback that substitutes sentinel→real for
- * masked credentials. Returns undefined when no `credentials` block is
- * configured — wiring the seam at all is unnecessary then.
+ * masked credentials. Wired up with no `credentials` block configured too:
+ * updateConfig() can bring the first, and with no sentinel registered the
+ * callback changes nothing.
  *
  * Per-host gating happens inside the registry: each sentinel carries its
  * own injectHosts list and substitutes independently, so credential A's
@@ -912,8 +918,7 @@ async function filterNetworkRequest(
  * returned closure does not log header values; the registry holds the only
  * copy of the real value.
  */
-function buildCredentialInjector(): MutateForwardedHeaders | undefined {
-  if (!config?.credentials) return undefined
+function buildCredentialInjector(): MutateForwardedHeaders {
   return (headers, destHost) => {
     sentinelRegistry.substituteInHeaders(
       headers,
@@ -928,20 +933,17 @@ function buildCredentialInjector(): MutateForwardedHeaders | undefined {
  * sentinel→real pairs for streaming substitution in request bodies, with
  * the same per-credential injectHosts gating applied inside the registry.
  */
-function buildBodyCredentialInjector(): GetBodySubstitutions | undefined {
-  if (!config?.credentials) return undefined
+function buildBodyCredentialInjector(): GetBodySubstitutions {
   return destHost =>
     sentinelRegistry.sentinelsForHost(destHost, matchesDomainPattern)
 }
 
 /**
- * Build the per-request SigV4 hook for the TLS-terminating proxy.
- * Returns undefined when no `credentials` block is configured. The hook
+ * Build the per-request SigV4 hook for the TLS-terminating proxy. The hook
  * consults {@link awsPairRegistry} at request time, so pairs registered
  * later (wrapWithSandbox runs after the proxy starts) are picked up.
  */
-function buildSigv4Planner(): PlanSigv4 | undefined {
-  if (!config?.credentials) return undefined
+function buildSigv4Planner(): PlanSigv4 {
   // Re-read the policies per request (not captured at proxy start) so an
   // updateConfig() that changes credentials.sigv4 takes effect without a
   // proxy restart, matching how the injector sees live registry state.
@@ -1070,15 +1072,20 @@ async function startMuxProxyServer(
     },
     // TLS-terminated path always gets the injector; the plain-HTTP path
     // only when explicitly opted in. Without the opt-in, a sentinel sent
-    // over plain HTTP reaches the upstream unchanged (fails closed).
+    // over plain HTTP reaches the upstream unchanged (fails closed). Read
+    // at each request, so that updateConfig can take it back.
     mutateHeaders: injectCredentials,
-    mutateHeadersPlaintext: config?.credentials?.allowPlaintextInject
-      ? injectCredentials
-      : undefined,
+    get mutateHeadersPlaintext() {
+      return config?.credentials?.allowPlaintextInject
+        ? injectCredentials
+        : undefined
+    },
     getBodySubstitutions: injectBodyCredentials,
-    getBodySubstitutionsPlaintext: config?.credentials?.allowPlaintextInject
-      ? injectBodyCredentials
-      : undefined,
+    get getBodySubstitutionsPlaintext() {
+      return config?.credentials?.allowPlaintextInject
+        ? injectBodyCredentials
+        : undefined
+    },
     // SigV4 re-signing is TLS-terminated-path only, like credential
     // injection: the real signature must not travel over plaintext.
     planSigv4: buildSigv4Planner(),
@@ -1456,12 +1463,7 @@ async function initializeSteps(
       // path below: there is no masked copy to show the child instead.
       let maskedFiles: string[] = []
       try {
-        maskedFiles = windowsMaskedFileDenies(
-          getCredentialRestrictions(
-            runtimeConfig.credentials,
-            runtimeConfig.network.allowedDomains,
-          ),
-        )
+        maskedFiles = windowsMaskedFileDenies(getCredentialRestrictions())
       } catch {
         // onExtractNoMatch: "error" is thrown by every wrap, so nothing runs.
       }
@@ -1668,12 +1670,7 @@ async function initializeSteps(
     try {
       let maskedFiles: string[] = []
       try {
-        maskedFiles = windowsMaskedFileDenies(
-          getCredentialRestrictions(
-            runtimeConfig.credentials,
-            runtimeConfig.network.allowedDomains,
-          ),
-        )
+        maskedFiles = windowsMaskedFileDenies(getCredentialRestrictions())
       } catch {
         // onExtractNoMatch: "error" is thrown by every wrap, so nothing runs.
       }
@@ -2091,11 +2088,18 @@ async function checkDependenciesAsync(
  * the real value with extract-captured spans swapped for sentinels, or a
  * JWT-shaped fake for `decode: 'jwt'` / `maskClaims` entries) registered
  * in {@link sentinelRegistry} — see {@link buildMaskedEnvVars}.
+ *
+ * `customConfig` is the command's own, over the session's. Where the proxy
+ * injects what is masked here is asked again at each request, of the
+ * command's own credentials and domains as they are now, and of the
+ * session's as the config in force then has them. So an updateConfig() is
+ * applied to running commands by being installed, and to nothing a command
+ * brought itself.
  */
 function getCredentialRestrictions(
-  credentials: CredentialsConfig | undefined,
-  allowedDomains: readonly string[] | undefined,
+  customConfig?: Partial<SandboxRuntimeConfig>,
 ): CredentialRestrictionConfig {
+  const credentials = customConfig?.credentials ?? config?.credentials
   const caKeyFiles = getCaKeyFiles()
   if (!credentials) {
     return {
@@ -2108,16 +2112,33 @@ function getCredentialRestrictions(
     }
   }
 
-  sentinelRegistry.registeringInstalled = credentials === config?.credentials
-
   const denyReadPaths = getCredentialDenyReadPaths(credentials)
 
-  // Default injectHosts (= allowedDomains) is host-scoped: drop any
-  // `:port` suffixes, otherwise the sentinel would carry an entry no bare
-  // destination host can ever match and the credential would never inject.
-  const defaultInjectHosts = [
-    ...new Set((allowedDomains ?? []).map(stripDomainPatternPort)),
-  ]
+  const own = structuredClone({
+    credentials: customConfig?.credentials,
+    allowedDomains: customConfig?.network?.allowedDomains,
+  })
+  // Placeholders of its own for a command that brings either, shared only
+  // with commands that bring the same. Under the session's, what one
+  // registers would change what the other's are worth.
+  const scope =
+    own.credentials || own.allowedDomains
+      ? createHash('sha256').update(JSON.stringify(own)).digest('hex') + ':'
+      : ''
+  const withLiveHosts = <
+    T extends CredentialEnvVarConfig | CredentialFileConfig,
+  >(
+    entry: T,
+  ): WithInjectHosts<T> => ({
+    ...entry,
+    injectHosts: () =>
+      injectHostsNow(
+        entry,
+        own.credentials ?? config?.credentials,
+        own.allowedDomains ?? config?.network?.allowedDomains,
+      ),
+  })
+  const envVars = (credentials.envVars ?? []).map(withLiveHosts)
 
   const unsetEnvVars: string[] = []
   for (const v of credentials.envVars ?? []) {
@@ -2130,9 +2151,11 @@ function getCredentialRestrictions(
   // pattern matched nothing with onExtractNoMatch: "deny" — merged into
   // unsetEnvVars below so the value is withheld rather than exposed.
   const { setEnvVars, degradeToUnsetNames } = buildMaskedEnvVars(
-    credentials.envVars ?? [],
-    defaultInjectHosts,
+    envVars,
+    [],
     sentinelRegistry,
+    process.env,
+    scope,
   )
   unsetEnvVars.push(...degradeToUnsetNames)
 
@@ -2140,12 +2163,11 @@ function getCredentialRestrictions(
   // SigV4 requests (the signature is derived from the secret; header
   // substitution alone cannot fix it).
   registerAwsPairs(
-    credentials.envVars ?? [],
+    envVars,
     credentials.awsPairs,
-    defaultInjectHosts,
+    [],
     setEnvVars,
     awsPairRegistry,
-    sentinelRegistry,
   )
 
   // Masked files: read the real bytes on the host, register a sentinel,
@@ -2155,12 +2177,12 @@ function getCredentialRestrictions(
   // nothing with onExtractNoMatch: "deny" — merged into denyReadPaths
   // below so both the read-deny config and the platform builders see
   // them, and carried separately so they stay literal on the way there.
-  const files = credentials.files ?? []
   const { binds: maskedFileBinds, degradeToDenyPaths } = buildMaskedFileBinds(
-    files,
-    defaultInjectHosts,
+    (credentials.files ?? []).map(withLiveHosts),
+    [],
     sentinelRegistry,
     maskedFileStore,
+    scope,
   )
   degradeToDenyPaths.push(...caKeyFiles)
 
@@ -2353,10 +2375,7 @@ function getFsReadConfig(): FsReadRestrictionConfig {
 
   // Credential deny paths are unioned with the caller's denyRead — never
   // replacing it — so explicit filesystem restrictions always survive.
-  const credentialRestrictions = getCredentialRestrictions(
-    config.credentials,
-    config.network.allowedDomains,
-  )
+  const credentialRestrictions = getCredentialRestrictions()
   // allowRead (re-allow within denied regions) is resolved first: the
   // denyRead glob expansion collapses against it.
   const allowPaths = finish(
@@ -2914,10 +2933,7 @@ async function wrapWithSandboxOnce(
   // Credential env handling is independent of filesystem policy: unsetEnvVars /
   // setEnvVars must be applied even when fsDisabled (the credential file
   // deny-reads are dropped, but env scrubbing still happens).
-  const credentialRestrictions = getCredentialRestrictions(
-    customConfig?.credentials ?? config?.credentials,
-    customConfig?.network?.allowedDomains ?? config?.network?.allowedDomains,
-  )
+  const credentialRestrictions = getCredentialRestrictions(customConfig)
 
   // Get configs - use custom if provided, otherwise fall back to main config
   // If neither exists, defaults to empty arrays (most restrictive)
@@ -3261,10 +3277,7 @@ async function wrapWithSandboxArgv(
     if (hasNetworkConfig) {
       await waitForNetworkInitialization()
     }
-    const credentialRestrictions = getCredentialRestrictions(
-      customConfig?.credentials ?? config?.credentials,
-      customConfig?.network?.allowedDomains ?? config?.network?.allowedDomains,
-    )
+    const credentialRestrictions = getCredentialRestrictions(customConfig)
     // Per-exec FILE denies (customConfig only — the session-level
     // config's denies were already stamped at initialize()).
     // Paths go through `expandWindowsFsPaths` — the SAME
@@ -3547,10 +3560,7 @@ async function spawnSandboxed(
   if (hasNetworkConfig) {
     await waitForNetworkInitialization()
   }
-  const credentialRestrictions = getCredentialRestrictions(
-    customConfig?.credentials ?? config?.credentials,
-    customConfig?.network?.allowedDomains ?? config?.network?.allowedDomains,
-  )
+  const credentialRestrictions = getCredentialRestrictions(customConfig)
   // Every spawn carries the FULL policy, so per-command allowRead and
   // allowWrite are expressible here (srt-win's grants are session ACL
   // state and refuse them). Per-command paths go through the same
@@ -3689,38 +3699,12 @@ function updateConfig(newConfig: SandboxRuntimeConfig): void {
   config.network.filterRequest = filterRequest
   configInstalls++
   resolvedAddressGuard = nextGuard
-  updateInjectedCredentials()
   // Re-resolve parent proxy so hot-reload picks up changes. Note: the proxy
   // servers capture `parentProxy` by value at creation, so changes here take
   // effect only on re-initialize. This keeps the state consistent for the
   // next initialize() call.
   parentProxy = resolveParentProxy(newConfig.network.parentProxy)
   logForDebugging('Sandbox configuration updated')
-}
-
-/**
- * Bring what the proxy injects in line with the installed config: revoke
- * all the config before it registered, then register what this one masks.
- */
-function updateInjectedCredentials(): void {
-  const revoked = sentinelRegistry.revokeInstalled()
-  // No command holds a placeholder yet; the first wrap registers them.
-  if (revoked.length === 0) return
-  for (const sentinel of revoked) awsPairRegistry.delete(sentinel)
-  try {
-    getCredentialRestrictions(
-      config?.credentials,
-      config?.network.allowedDomains,
-    )
-  } catch (error) {
-    // onExtractNoMatch: "error" is thrown by every wrap too, for the caller
-    // to see there. What was not registered again stays revoked.
-    logForDebugging(
-      `updateConfig: masked credentials are not injected until the config ` +
-        `is fixed: ${error instanceof Error ? error.message : String(error)}`,
-      { level: 'error' },
-    )
-  }
 }
 
 /**

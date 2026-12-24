@@ -40,7 +40,12 @@ import { isLinux } from '../helpers/platform.js'
  * these touch only the host filesystem and the sentinel registry.
  */
 
-const FIXTURE_DIR = join(tmpdir(), 'srt-credmask-fixture-' + Date.now())
+// The real path of the temp folder, which is what a mask or deny is made of
+// (macOS spells it through a symlink).
+const FIXTURE_DIR = join(
+  realpathSync(tmpdir()),
+  'srt-credmask-fixture-' + Date.now(),
+)
 const TOKEN_FILE = join(FIXTURE_DIR, 'gh-token')
 const TOKEN_CONTENT = 'ghp_realsecret_abcdef0123456789'
 const SUBDIR = join(FIXTURE_DIR, 'aws-dir')
@@ -395,17 +400,18 @@ describe('buildMaskedFileBinds', () => {
   // 0xFF is never valid in UTF-8. A utf8 read would silently replace it
   // with U+FFFD and the proxy would inject corrupted bytes.
   const BINARY = Buffer.from([0x67, 0x68, 0x70, 0x5f, 0xff, 0xfe])
+  // A four-byte character cut to three, which is as long as U+FFFD is.
+  const CUT_OFF = Buffer.from([0x67, 0xf0, 0x9f, 0x98, 0x2d])
+  const fileOf = (bytes: Buffer) => () => {
+    const binFile = join(FIXTURE_DIR, 'binary-cred')
+    writeFileSync(binFile, bytes)
+    return binFile
+  }
 
   for (const [what, make] of [
     ['a directory', () => SUBDIR],
-    [
-      'a file that is not UTF-8',
-      () => {
-        const binFile = join(FIXTURE_DIR, 'binary-cred')
-        writeFileSync(binFile, BINARY)
-        return binFile
-      },
-    ],
+    ['a file that is not UTF-8', fileOf(BINARY)],
+    ['a file with a character cut off', fileOf(CUT_OFF)],
   ] as const) {
     describe(`${what} cannot be masked`, () => {
       const build = (entry: {
@@ -457,6 +463,28 @@ describe('buildMaskedFileBinds', () => {
       })
     })
   }
+
+  test('two mask entries for one file are refused, however it is spelled', () => {
+    const link = join(FIXTURE_DIR, 'hosts-link.yml')
+    symlinkSync(HOSTS_YML, link)
+    const store = new MaskedFileStore()
+    try {
+      expect(() =>
+        buildMaskedFileBinds(
+          [
+            { path: HOSTS_YML, mode: 'mask', extract: 'oauth_token: (\\S+)' },
+            { path: link, mode: 'mask', extract: 'user: (\\S+)' },
+          ],
+          [],
+          new SentinelRegistry(),
+          store,
+        ),
+      ).toThrow(`two "mask" entries for the file "${link}"`)
+    } finally {
+      store.dispose()
+      rmSync(link)
+    }
+  })
 
   test('ignores deny-mode entries', () => {
     const reg = new SentinelRegistry()
@@ -671,6 +699,48 @@ describe('buildMaskedFileBinds', () => {
 })
 
 describe('buildMaskedFileBinds decode: "jwt"', () => {
+  test('a capture that is no JWT beside one that is follows onExtractNoMatch', () => {
+    const file = join(realpathSync(DECODE_DIR), 'mixed')
+    writeFileSync(file, `access=${REAL_JWT}\nrefresh=opaque-secret\n`)
+    const build = (onExtractNoMatch?: 'warn' | 'deny' | 'error') => {
+      const store = new MaskedFileStore()
+      const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const built = buildMaskedFileBinds(
+          [
+            {
+              path: file,
+              mode: 'mask',
+              decode: 'jwt',
+              extract: '(?:access|refresh)=(\\S+)',
+              onExtractNoMatch,
+            },
+          ],
+          [],
+          new SentinelRegistry(),
+          store,
+        )
+        return {
+          shown: built.binds.map(b => readFileSync(b.fakePath, 'utf8')),
+          denied: built.degradeToDenyPaths,
+          warnings: warnSpy.mock.calls.map(c => c[0] as string),
+        }
+      } finally {
+        warnSpy.mockRestore()
+        store.dispose()
+      }
+    }
+    const warned = build()
+    expect(warned.shown[0]).not.toContain(REAL_JWT)
+    expect(warned.shown[0]).toEndWith('\nrefresh=opaque-secret\n')
+    expect(warned.warnings).toHaveLength(1)
+    expect(warned.warnings[0]).toContain('UNPROTECTED')
+    const denied = build('deny')
+    expect(denied.shown).toEqual([])
+    expect(denied.denied).toEqual([file])
+    expect(() => build('error')).toThrow(/onExtractNoMatch: "error"/)
+  })
+
   const b64u = (s: string) => Buffer.from(s, 'utf8').toString('base64url')
 
   // Real-shaped JWTs: HS256 header, JSON payload, garbage signature.

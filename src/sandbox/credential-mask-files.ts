@@ -22,11 +22,13 @@
  * either (see `windowsMaskedFileDenies` in sandbox-manager.ts).
  */
 
+import { isUtf8 } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { logForDebugging } from '../utils/debug.js'
+import { realPathOf } from '../utils/real-path.js'
 import { extractAndSubstitute } from './credential-extract.js'
 import { normalizePathForSandbox } from './sandbox-utils.js'
 import {
@@ -35,6 +37,7 @@ import {
   mintFakeJwt,
   verifyJwt,
 } from './credential-decode.js'
+import { maskShape, type WithInjectHosts } from './credential-inject-hosts.js'
 import type { CredentialFileConfig } from './sandbox-config.js'
 import type { SentinelRegistry } from './credential-sentinel.js'
 
@@ -139,7 +142,7 @@ export interface MaskedFileBuildResult {
  * real value is the entire file content; the fake file *is* the sentinel.
  *
  * Structured mode (`extract` and/or `decode` set): one sentinel per
- * distinct captured value, keyed `file:<path>#<i>`; the fake file is the
+ * distinct captured value, keyed `file:<path><shape>#<i>`; the fake file is the
  * real content with each captured span replaced by its sentinel. With
  * `decode: "jwt"`, candidates come from the explicit `extract` pattern or
  * the built-in JWT pattern, each candidate must pass {@link verifyJwt}
@@ -169,6 +172,11 @@ export interface MaskedFileBuildResult {
  * verified capture's sentinel without re-verification; unverified
  * candidates (left untouched by the decode gate) never mask duplicates.
  *
+ * What an explicit `extract` captures is declared a credential, so with
+ * `decode`, one that cannot be masked is reported through
+ * `onExtractNoMatch` even when others were; under `"warn"` those stay
+ * masked. The built-in pattern over-matches, and says nothing of the kind.
+ *
  * A directory, or a file that is not UTF-8, cannot be masked. With
  * `extract` or `decode` that is one more way to match nothing, and
  * `onExtractNoMatch` decides as above; a whole-file entry degrades to deny
@@ -179,15 +187,19 @@ export interface MaskedFileBuildResult {
  * debug log — same posture as a masked env var that's unset on the host:
  * nothing to protect, and surfacing a hard error would make a portable
  * config brittle across machines.
+ *
+ * `scope` is as in `buildMaskedEnvVars`.
  */
 export function buildMaskedFileBinds(
-  files: readonly CredentialFileConfig[],
+  files: readonly WithInjectHosts<CredentialFileConfig>[],
   allowedDomains: readonly string[],
   registry: SentinelRegistry,
   store: MaskedFileStore,
+  scope = '',
 ): MaskedFileBuildResult {
   const binds: MaskedFileBind[] = []
   const degradeToDenyPaths: string[] = []
+  const seen = new Set<string>()
   for (const f of files) {
     if (f.mode !== 'mask') continue
     // Literal: this path is stat'd, read and (on Linux) bound over, so it
@@ -195,10 +207,11 @@ export function buildMaskedFileBinds(
     // of that name, not a character class.
     const realPath = normalizePathForSandbox(f.path, { literal: true })
 
-    // Nothing in the file could be masked: the entry's onExtractNoMatch
-    // says what becomes of it, and a whole-file entry, which has none to
-    // match, is denied.
-    const cannotMask = (cause: string): void => {
+    // The file, or a part of it, could not be masked: the entry's
+    // onExtractNoMatch says what becomes of it, and a whole-file entry,
+    // which has none to match, is denied. Returns whether what could be
+    // masked is still to be shown.
+    const cannotMask = (cause: string, what = 'The file'): boolean => {
       const wholeFile = f.extract === undefined && f.decode === undefined
       const onNoMatch = wholeFile ? 'deny' : (f.onExtractNoMatch ?? 'warn')
       if (onNoMatch === 'error') {
@@ -218,7 +231,7 @@ export function buildMaskedFileBinds(
         if (wholeFile) console.warn(msg)
         logForDebugging(msg, { level: 'warn' })
         degradeToDenyPaths.push(realPath)
-        return
+        return false
       }
       // 'warn' (default): fail-open. A non-matching config is an error
       // to surface, not a reason to block file access. Skip the entry
@@ -226,11 +239,12 @@ export function buildMaskedFileBinds(
       // — and warn loudly on stderr so the operator fixes the config.
       const msg =
         `[sandbox-runtime] WARNING: credentials.files entry ` +
-        `"${f.path}" ${cause}. The file is left UNPROTECTED (readable ` +
+        `"${f.path}" ${cause}. ${what} is left UNPROTECTED (readable ` +
         `as-is inside the sandbox). Fix the config, set onExtractNoMatch ` +
         `to "deny" or "error", or remove the entry.`
       console.warn(msg)
       logForDebugging(msg, { level: 'warn' })
+      return true
     }
 
     let raw: Buffer | undefined
@@ -250,14 +264,31 @@ export function buildMaskedFileBinds(
       cannotMask('is a directory, which cannot be masked')
       continue
     }
-    const content = raw.toString('utf8')
-    if (Buffer.byteLength(content, 'utf8') !== raw.length) {
+    if (!isUtf8(raw)) {
       cannotMask('is not UTF-8 text, which is all that can be masked')
       continue
     }
+    const content = raw.toString('utf8')
+
+    // THREAT: only the last mask bound over a file is seen, so what an
+    // earlier entry alone masks would be readable. Compared by the file, since
+    // a link to it is masked where it leads.
+    let target = realPath
+    try {
+      target = realPathOf(realPath)
+    } catch {
+      // Gone since it was read, or no text: compared as it is spelled.
+    }
+    if (seen.has(target)) {
+      throw new Error(
+        `credentials.files has two "mask" entries for the file "${f.path}". ` +
+          `Mask all of it in one entry.`,
+      )
+    }
+    seen.add(target)
 
     const injectHosts = f.injectHosts ?? allowedDomains
-    const key = FILE_KEY_PREFIX + realPath
+    const key = `${scope}${FILE_KEY_PREFIX}${realPath}${maskShape(f)}`
 
     let fakeContent: string
     if (f.extract === undefined && f.decode === undefined) {
@@ -268,6 +299,7 @@ export function buildMaskedFileBinds(
       // the built-in JWT pattern so authors don't hand-write it.
       const pattern = f.extract ?? JWT_DEFAULT_EXTRACT_PATTERN
       let maskedCount = 0
+      let unmaskedCount = 0
       const extracted = extractAndSubstitute(
         content,
         pattern,
@@ -275,7 +307,10 @@ export function buildMaskedFileBinds(
           // Decode-verification: a regex match that is not actually a JWT
           // (the default pattern over-matches by design) is left untouched —
           // returning the capture replaces the span with itself.
-          if (f.decode === 'jwt' && !verifyJwt(cap)) return cap
+          if (f.decode === 'jwt' && !verifyJwt(cap)) {
+            unmaskedCount++
+            return cap
+          }
           const name = `${key}#${i}`
           if (f.decode === 'jwt' && f.maskClaims?.length) {
             // Claim-level masking: sentinels go INSIDE the payload; the
@@ -294,6 +329,7 @@ export function buildMaskedFileBinds(
                   `none of maskClaims ${JSON.stringify(f.maskClaims)} as ` +
                   `string claims — left unmasked.`,
               )
+              unmaskedCount++
               return cap
             }
             const skipped = f.maskClaims.filter(
@@ -345,6 +381,18 @@ export function buildMaskedFileBinds(
             : `has extract pattern "${pattern}" that matched nothing in ` +
                 `the file`,
         )
+        continue
+      }
+      if (
+        f.extract !== undefined &&
+        unmaskedCount > 0 &&
+        !cannotMask(
+          `has decode "jwt" with pattern "${pattern}" that also matched ` +
+            `what is no JWT` +
+            (f.maskClaims?.length ? ' with maskable claims' : ''),
+          'The rest of the file',
+        )
+      ) {
         continue
       }
       fakeContent = extracted.fakeContent

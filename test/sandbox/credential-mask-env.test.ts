@@ -11,6 +11,7 @@ import {
   SentinelRegistry,
   SENTINEL_PREFIX,
 } from '../../src/sandbox/credential-sentinel.js'
+import type { CredentialEnvVarConfig } from '../../src/sandbox/sandbox-config.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 import { isLinux } from '../helpers/platform.js'
 
@@ -301,7 +302,7 @@ describe('buildMaskedEnvVars', () => {
 
     test('masks the JWT that extract captures, and only it', () => {
       const r = build(`Bearer ${JWT}; id=plain`, {
-        extract: '(?:Bearer |id=)([^;]+)',
+        extract: 'Bearer ([^;]+)',
         onExtractNoMatch: 'deny',
       })
       expect(r.degradeToUnsetNames).toEqual([])
@@ -310,6 +311,22 @@ describe('buildMaskedEnvVars', () => {
       expect(fake.split('.')).toHaveLength(3)
       expect(r.registry.lookupReal(fake)).toBe(JWT)
       expect(r.registry.size).toBe(1)
+      expect(r.warnings).toBe(0)
+    })
+
+    test('a capture that is no JWT beside one that is follows onExtractNoMatch', () => {
+      const value = `access=${JWT};refresh=opaque-secret`
+      const extract = '(?:access|refresh)=([^;]+)'
+      const warned = build(value, { extract })
+      expect(warned.setEnvVars['TOK']).not.toContain(JWT)
+      expect(warned.setEnvVars['TOK']).toEndWith(';refresh=opaque-secret')
+      expect(warned.warnings).toBe(1)
+      const denied = build(value, { extract, onExtractNoMatch: 'deny' })
+      expect(denied.setEnvVars).toEqual({})
+      expect(denied.degradeToUnsetNames).toEqual(['TOK'])
+      expect(() =>
+        build(value, { extract, onExtractNoMatch: 'error' }),
+      ).toThrow(/onExtractNoMatch: "error"/)
     })
 
     test('masks the claims of the JWT that extract captures', () => {
@@ -341,6 +358,22 @@ describe('buildMaskedEnvVars', () => {
       expect(denied.degradeToUnsetNames).toEqual(['TOK'])
     })
   })
+})
+
+test('buildMaskedEnvVars refuses two mask entries for one variable', () => {
+  const entry = (extract: string): CredentialEnvVarConfig => ({
+    name: 'LOGIN',
+    mode: 'mask',
+    extract,
+  })
+  expect(() =>
+    buildMaskedEnvVars(
+      [entry('password=(\\w+)'), entry('token=(\\w+)')],
+      [],
+      new SentinelRegistry(),
+      { LOGIN: 'password=hunter2 token=abc123' },
+    ),
+  ).toThrow('two "mask" entries for "LOGIN"')
 })
 
 /**

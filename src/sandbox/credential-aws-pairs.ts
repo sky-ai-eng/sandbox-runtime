@@ -32,7 +32,13 @@ import {
   singleHeader,
   UNSIGNED_PAYLOAD,
 } from './aws-sigv4.js'
-import type { HostMatcher, SentinelRegistry } from './credential-sentinel.js'
+import type { WithInjectHosts } from './credential-inject-hosts.js'
+import {
+  type HostMatcher,
+  hostsNow,
+  type InjectHosts,
+  injectsAt,
+} from './credential-sentinel.js'
 import type {
   AwsPairConfig,
   CredentialEnvVarConfig,
@@ -55,7 +61,7 @@ export interface AwsCredentialPair {
    * effective injectHosts. Requests to other hosts keep the fake
    * signature untouched, same as ordinary sentinel substitution.
    */
-  readonly injectHosts: readonly string[]
+  readonly injectHosts: InjectHosts
 }
 
 /**
@@ -74,11 +80,6 @@ export class AwsPairRegistry {
   /** Exact-match lookup by the fake access key id; never pattern-based. */
   lookup(accessKeyIdSentinel: string): AwsCredentialPair | undefined {
     return this.bySentinel.get(accessKeyIdSentinel)
-  }
-
-  /** Drop the pair keyed on this access-key-id sentinel, if there is one. */
-  delete(accessKeyIdSentinel: string): void {
-    this.bySentinel.delete(accessKeyIdSentinel)
   }
 
   get size(): number {
@@ -108,18 +109,13 @@ export class AwsPairRegistry {
  * masked access key id means SigV4 requests carry a real key id (so
  * nothing triggers re-signing) over a fake-secret signature that can
  * never verify.
- *
- * The secret of a registered pair is needed only to re-sign, so unless its
- * entry sets `injectHosts`, its sentinel in `sentinels` is substituted
- * nowhere.
  */
 export function registerAwsPairs(
-  envVars: readonly CredentialEnvVarConfig[],
+  envVars: readonly WithInjectHosts<CredentialEnvVarConfig>[],
   awsPairs: readonly AwsPairConfig[] | undefined,
   allowedDomains: readonly string[],
   setEnvVars: Readonly<Record<string, string>>,
   registry: AwsPairRegistry,
-  sentinels: SentinelRegistry,
   env: Record<string, string | undefined> = process.env,
 ): void {
   const specs: AwsPairConfig[] = [...(awsPairs ?? [])]
@@ -181,7 +177,6 @@ export function registerAwsPairs(
       continue
     }
 
-    const akidEntry = wholeValueEntry(spec.accessKeyIdVar)!
     const sessionSentinel =
       spec.sessionTokenVar !== undefined
         ? maskedSentinel(spec.sessionTokenVar)
@@ -191,18 +186,23 @@ export function registerAwsPairs(
         ? env[spec.sessionTokenVar]
         : undefined
 
+    // The pair signs with what it holds only while all of it is masked.
+    const held = [
+      spec.accessKeyIdVar,
+      spec.secretAccessKeyVar,
+      ...(realSessionToken !== undefined ? [spec.sessionTokenVar!] : []),
+    ].map(name => wholeValueEntry(name)!.injectHosts ?? allowedDomains)
+
     registry.register({
       accessKeyIdSentinel: akidSentinel,
       realAccessKeyId: realAkid,
       realSecretAccessKey: realSecret,
       ...(realSessionToken !== undefined ? { realSessionToken } : {}),
-      injectHosts: akidEntry.injectHosts ?? allowedDomains,
+      injectHosts: () =>
+        held.some(hosts => hostsNow(hosts) === undefined)
+          ? undefined
+          : hostsNow(held[0]!),
     })
-    if (wholeValueEntry(spec.secretAccessKeyVar)!.injectHosts === undefined) {
-      // THREAT: a command could put the sentinel in any header or body and
-      // have the proxy send the real key, in plain text, to any allowed host.
-      sentinels.register(spec.secretAccessKeyVar, realSecret, [])
-    }
     logForDebugging(
       `[credential-aws] registered SigV4 pair for ` +
         `${spec.accessKeyIdVar}/${spec.secretAccessKeyVar}` +
@@ -283,13 +283,19 @@ export function createSigv4Planner(
   const policies = resolveSigv4Policies(config)
   return (method, requestTarget, headers, destHost) => {
     if (registry.size === 0) return undefined
-    const detected = detectSigv4(headers, requestTarget)
-    if (detected === null) return undefined
-    const pair = registry.lookup(detected.accessKeyId)
+    // The header is classified first, so the query is looked at on its own
+    // too: a header that names some other key must not hide a presigned
+    // query that names a masked one.
+    const found = [
+      detectSigv4(headers, requestTarget),
+      detectSigv4({}, requestTarget),
+    ]
+      .map(d => ({ detected: d, pair: d && registry.lookup(d.accessKeyId) }))
+      .find(f => f.pair && injectsAt(f.pair.injectHosts, destHost, matches))
     // Unknown key id — including a real, unmasked AWS credential — is
     // never rewritten and never denied.
-    if (pair === undefined) return undefined
-    if (!pair.injectHosts.some(p => matches(destHost, p))) return undefined
+    if (!found?.detected || !found.pair) return undefined
+    const { detected, pair } = found
 
     if (detected.kind !== 'header-sigv4') {
       if (policies[detected.kind] === 'passthrough') {

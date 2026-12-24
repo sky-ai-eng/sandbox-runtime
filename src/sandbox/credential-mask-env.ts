@@ -19,14 +19,15 @@ import { randomUUID } from 'node:crypto'
 import { logForDebugging } from '../utils/debug.js'
 import { maskJwtClaims, mintFakeJwt, verifyJwt } from './credential-decode.js'
 import { extractAndSubstitute } from './credential-extract.js'
+import { maskShape, type WithInjectHosts } from './credential-inject-hosts.js'
 import type { CredentialEnvVarConfig } from './sandbox-config.js'
-import type { SentinelRegistry } from './credential-sentinel.js'
+import type { InjectHosts, SentinelRegistry } from './credential-sentinel.js'
 
 /**
  * Sentinel-registry key prefix for structured (extract) env-var captures.
  * Whole-value env masking keys on the bare variable name; extract captures
- * key on `env:<NAME>#<i>` so the two forms — and masked files, which use
- * `file:<path>` — can never collide (env var names cannot contain `:`).
+ * key on `env:<NAME><shape>#<i>` so the two forms — and masked files, which
+ * use `file:<path>` — can never collide (env var names cannot contain `:`).
  */
 const ENV_EXTRACT_KEY_PREFIX = 'env:'
 
@@ -56,8 +57,9 @@ export interface MaskedEnvBuildResult {
  * sentinel.
  *
  * Structured mode (`extract` set): one sentinel per distinct captured
- * value, keyed `env:<NAME>#<i>`; the fake value is the real value with
- * each captured span replaced by its sentinel. If the regex matches
+ * value, keyed `env:<NAME><shape>#<i>` (see {@link maskShape}); the fake
+ * value is the real value with each captured span replaced by its sentinel.
+ * If the regex matches
  * nothing, the entry's `onExtractNoMatch` decides:
  * - `"warn"` (default): skip the entry with a loud stderr warning —
  *   fail-open, the variable passes through with its real value;
@@ -68,12 +70,14 @@ export interface MaskedEnvBuildResult {
  * Decoded mode (`decode: "jwt"`): the whole value is verified as a JWT
  * and replaced by a JWT-shaped fake registered as a caller-minted
  * sentinel; with `maskClaims`, each named top-level payload claim present
- * with a string value gets its own sentinel (keyed `env:<NAME>#<claim>`)
+ * with a string value gets its own sentinel (keyed on the claim's name)
  * and the token is rebuilt around the modified payload — BOTH the whole
  * rebuilt token and each claim sentinel are registered under the same
  * injectHosts. When the whole value is no such JWT and `extract` is set,
  * each JWT the pattern captures is replaced the same way. When nothing
- * was replaced, `onExtractNoMatch` decides as above.
+ * was replaced, or the pattern captured something that is no such JWT,
+ * `onExtractNoMatch` decides as above; under `"warn"`, what could be
+ * replaced still is.
  *
  * A masked variable with no value in `env` is skipped — there is nothing
  * to protect, and emitting an unset (or set) var would change tool
@@ -81,17 +85,31 @@ export interface MaskedEnvBuildResult {
  *
  * `mode: "deny"` entries are ignored here; the caller handles them
  * directly (they need no registry or host environment access).
+ *
+ * `scope` starts every registry key, so that the same variable masked under
+ * another one gets sentinels of its own.
  */
 export function buildMaskedEnvVars(
-  envVars: readonly CredentialEnvVarConfig[],
+  envVars: readonly WithInjectHosts<CredentialEnvVarConfig>[],
   allowedDomains: readonly string[],
   registry: SentinelRegistry,
   env: Record<string, string | undefined> = process.env,
+  scope = '',
 ): MaskedEnvBuildResult {
   const setEnvVars: Record<string, string> = {}
   const degradeToUnsetNames: string[] = []
+  const seen = new Set<string>()
   for (const v of envVars) {
     if (v.mode !== 'mask') continue
+    // THREAT: each entry starts from the real value and the last one is what
+    // the command gets, so what only an earlier one masks would be readable.
+    if (seen.has(v.name)) {
+      throw new Error(
+        `credentials.envVars has two "mask" entries for "${v.name}". ` +
+          `Mask all of it in one entry.`,
+      )
+    }
+    seen.add(v.name)
     const real = env[v.name]
     if (real === undefined) continue
 
@@ -105,14 +123,15 @@ export function buildMaskedEnvVars(
 
     if (v.extract === undefined && v.decode === undefined) {
       // Whole-value: one sentinel for the entire value.
-      setEnvVars[v.name] = registry.register(v.name, real, injectHosts)
+      setEnvVars[v.name] = registry.register(scope + v.name, real, injectHosts)
       continue
     }
 
     // Keyed env:<NAME> — caller-minted keys stay disjoint from the file:
     // namespace and from plain masked env vars.
-    const key = `${ENV_EXTRACT_KEY_PREFIX}${v.name}`
+    const key = `${scope}${ENV_EXTRACT_KEY_PREFIX}${v.name}${maskShape(v)}`
     let masked: string | null = null
+    let unmaskedCount = 0
     if (v.decode === 'jwt') {
       masked = maskJwt(real, key, `${key}#`, v, injectHosts, registry)
     }
@@ -124,20 +143,22 @@ export function buildMaskedEnvVars(
           v.decode === 'jwt'
             ? maskJwt(cap, name, `${key}#jwt${i}.`, v, injectHosts, registry)
             : registry.register(name, cap, injectHosts)
-        // A capture that is no JWT is left as it is.
-        if (sentinel === null) return cap
+        if (sentinel === null) {
+          unmaskedCount++
+          return cap
+        }
         maskedCount++
         return sentinel
       })
       if (extracted !== null && maskedCount > 0) masked = extracted.fakeContent
     }
-    if (masked !== null) {
+    if (masked !== null && unmaskedCount === 0) {
       setEnvVars[v.name] = masked
       continue
     }
 
-    // Nothing was masked: the entry's onExtractNoMatch says what becomes of
-    // the variable.
+    // Nothing was masked, or not all of it: the entry's onExtractNoMatch
+    // says what becomes of the variable.
     const pattern = `extract pattern "${v.extract}"`
     const cause =
       v.decode === undefined
@@ -146,9 +167,11 @@ export function buildMaskedEnvVars(
           (v.maskClaims?.length
             ? ` with a string claim in maskClaims ${JSON.stringify(v.maskClaims)}`
             : '') +
-          (v.extract !== undefined
-            ? `, nor did anything its ${pattern} matched`
-            : '')
+          (masked !== null
+            ? `, nor did all that its ${pattern} matched`
+            : v.extract !== undefined
+              ? `, nor did anything its ${pattern} matched`
+              : '')
     const onNoMatch = v.onExtractNoMatch ?? 'warn'
     if (onNoMatch === 'error') {
       throw new Error(
@@ -170,11 +193,14 @@ export function buildMaskedEnvVars(
     }
     // 'warn' (default): fail-open. A non-matching entry is a config error
     // to surface, not a reason to break a tool that needs the variable.
-    // Skip the entry — the variable is inherited with its real value — and
-    // warn loudly on stderr so the operator fixes the config.
+    // What was not masked is inherited with its real value; warn loudly on
+    // stderr so the operator fixes the config.
+    if (masked !== null) setEnvVars[v.name] = masked
     const msg =
       `[sandbox-runtime] WARNING: credentials.envVars entry ` +
-      `"${v.name}" has ${cause}. The variable is left UNPROTECTED (real ` +
+      `"${v.name}" has ${cause}. ` +
+      (masked !== null ? 'The rest of the variable' : 'The variable') +
+      ` is left UNPROTECTED (real ` +
       `value visible as-is inside the sandbox). Fix the config, set ` +
       `onExtractNoMatch to "deny" or "error", or remove the entry.`
     console.warn(msg)
@@ -193,8 +219,8 @@ function maskJwt(
   token: string,
   key: string,
   claimKeyPrefix: string,
-  v: CredentialEnvVarConfig,
-  injectHosts: readonly string[],
+  v: WithInjectHosts<CredentialEnvVarConfig>,
+  injectHosts: InjectHosts,
   registry: SentinelRegistry,
 ): string | null {
   if (!verifyJwt(token)) return null

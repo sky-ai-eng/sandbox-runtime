@@ -285,7 +285,9 @@ const extractPatternSchema = z.string().superRefine((val, ctx) => {
  *   or (with `maskClaims`) no named claim matches in any verified token,
  *   behaviour is governed by `onExtractNoMatch` — same as a non-matching
  *   `extract` (default `"warn"`: stderr warning, file left readable
- *   as-is).
+ *   as-is). The same holds when an explicit `extract` captures a candidate
+ *   that is no such token beside one that is; `"warn"` then leaves only
+ *   that candidate readable.
  *
  * `maskDuplicates: true` (only meaningful with `extract` or `decode`)
  * additionally replaces every verbatim occurrence of each masked value
@@ -343,8 +345,8 @@ export const CredentialFileConfigSchema = z.strictObject({
     .enum(['warn', 'deny', 'error'])
     .optional()
     .describe(
-      'What to do when extract matches nothing (or, with decode, no ' +
-        'candidate verifies), or the path is a directory or not UTF-8 ' +
+      'What to do when extract matches nothing (or, with decode, ' +
+        'something that does not verify), or the path is a directory or not UTF-8 ' +
         'text: "warn" (default — stderr warning, file left readable), ' +
         '"deny" (degrade to mode "deny" — file unreadable), or "error" ' +
         '(throw at wrap time). Only meaningful with mode "mask" and ' +
@@ -468,7 +470,8 @@ export const CredentialFileConfigSchema = z.strictObject({
  * If the variable's value does not verify as a JWT — or, with
  * `maskClaims`, no named claim is present as a string — and `extract` is
  * set, each JWT the pattern captures is masked the same way. If nothing was
- * masked, `onExtractNoMatch` decides (default `"warn"`).
+ * masked, or the pattern captured something that is no such JWT,
+ * `onExtractNoMatch` decides (default `"warn"`, which keeps what was masked).
  */
 export const CredentialEnvVarConfigSchema = z.strictObject({
   name: envVarNameSchema.describe('Environment variable name'),
@@ -507,9 +510,10 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
     .enum(['warn', 'deny', 'error'])
     .optional()
     .describe(
-      'What to do when extract matches nothing (or, with decode, nothing ' +
-        'verifies): "warn" (default — stderr warning, variable passes ' +
-        'through unmasked), "deny" (variable unset inside the sandbox), or ' +
+      'What to do when extract matches nothing (or, with decode, ' +
+        'something that does not verify): "warn" (default — stderr warning, ' +
+        'what is not masked passes through), "deny" (variable unset inside ' +
+        'the sandbox), or ' +
         '"error" (throw at wrap time). Only meaningful with mode "mask" ' +
         'and extract or decode set.',
     ),
@@ -679,11 +683,17 @@ export const CredentialsConfigSchema = z
     files: z
       .array(CredentialFileConfigSchema)
       .optional()
-      .describe('Credential files or directories to protect'),
+      .describe(
+        'Credential files or directories to protect. One "mask" entry at ' +
+          'most for each file.',
+      ),
     envVars: z
       .array(CredentialEnvVarConfigSchema)
       .optional()
-      .describe('Environment variables to protect'),
+      .describe(
+        'Environment variables to protect. One "mask" entry at most for ' +
+          'each variable.',
+      ),
     allowPlaintextInject: z
       .boolean()
       .optional()
@@ -1488,8 +1498,37 @@ export const SandboxRuntimeConfigSchema = z
         })
       }
     }
+    // Only one mask applies to a variable or a file, so a second entry would
+    // leave what the other one masks readable. The wrap checks again, by
+    // what each path really names.
+    const checkOnlyMask = (
+      seen: Set<string>,
+      source: string,
+      path: (string | number)[],
+    ) => {
+      if (seen.has(source)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path,
+          message:
+            `"${source}" already has a "mask" entry, and only one can ` +
+            `apply. Mask all of it in one entry.`,
+        })
+      }
+      seen.add(source)
+    }
+    const maskedVars = new Set<string>()
+    const maskedFiles = new Set<string>()
     for (const [idx, v] of (creds.envVars ?? []).entries()) {
       checkMaskedEntry(v, ['credentials', 'envVars', idx])
+      if (v.mode === 'mask') {
+        checkOnlyMask(maskedVars, v.name, [
+          'credentials',
+          'envVars',
+          idx,
+          'name',
+        ])
+      }
       // maskClaims names fields inside a decoded payload; without decode
       // there is no payload to look inside — reject the contradiction
       // loudly rather than silently masking nothing.
@@ -1518,6 +1557,14 @@ export const SandboxRuntimeConfigSchema = z
     }
     for (const [idx, f] of (creds.files ?? []).entries()) {
       checkMaskedEntry(f, ['credentials', 'files', idx])
+      if (f.mode === 'mask') {
+        checkOnlyMask(maskedFiles, f.path, [
+          'credentials',
+          'files',
+          idx,
+          'path',
+        ])
+      }
       // maskClaims names fields inside a decoded payload; without decode
       // there is no payload to look inside — reject the contradiction
       // loudly rather than silently masking nothing.

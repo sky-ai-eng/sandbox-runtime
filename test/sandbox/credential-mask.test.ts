@@ -11,9 +11,11 @@ import {
 import { createServer as createHttpsServer } from 'node:https'
 import type { Server, AddressInfo } from 'node:net'
 import { spawn, spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  hostsNow,
   SentinelRegistry,
   SENTINEL_PREFIX,
 } from '../../src/sandbox/credential-sentinel.js'
@@ -896,13 +898,18 @@ describe.if(isLinux)('updateConfig and masked credentials', () => {
   })
 
   /** A sandboxed command that makes one request with A and B when asked. */
-  async function startCommand(customConfig?: Partial<SandboxRuntimeConfig>) {
+  async function startCommand(
+    customConfig?: Partial<SandboxRuntimeConfig>,
+    commandId?: string,
+  ) {
     const wrapped = await SandboxManager.wrapWithSandbox(
       `while read -r _; do curl -sS --noproxy '' --max-time 10 ` +
         `-H "X-A: $SRT_TEST_UPD_A" -H "X-B: $SRT_TEST_UPD_B" ` +
         `http://localhost:${port}/ 2>&1; echo; done`,
       undefined,
       customConfig,
+      undefined,
+      { commandId },
     )
     const child = spawn(wrapped, { shell: true })
     let out = ''
@@ -999,52 +1006,260 @@ describe.if(isLinux)('updateConfig and masked credentials', () => {
     }
   }, 30000)
 
-  test('an AWS pair goes with its access key id', async () => {
-    const env = {
-      AWS_ACCESS_KEY_ID: process.env.AWS_ACCESS_KEY_ID,
-      AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
-    }
-    process.env.AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'
-    process.env.AWS_SECRET_ACCESS_KEY = 'wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLE'
+  test("a command's own credential is apart from the session's for one variable", async () => {
+    await SandboxManager.reset()
+    await SandboxManager.initialize(config([MASK_A, MASK_B]))
+    const first = await startCommand()
+    const own = await startCommand(config([MASK_B]))
     try {
-      const aws = config([
-        { name: 'AWS_ACCESS_KEY_ID', mode: 'mask' },
-        { name: 'AWS_SECRET_ACCESS_KEY', mode: 'mask' },
-      ])
-      await SandboxManager.reset()
-      await SandboxManager.initialize(aws)
-      await SandboxManager.wrapWithSandbox('true')
-      const pairs = SandboxManager.getAwsPairRegistry()
-      expect(pairs.size).toBe(1)
-      SandboxManager.updateConfig(aws)
-      expect(pairs.size).toBe(1)
+      expect((await own.request()).b).toBe(REAL.SRT_TEST_UPD_B)
       SandboxManager.updateConfig(config([MASK_A]))
-      expect(pairs.size).toBe(0)
+      expect((await own.request()).b).toBe(REAL.SRT_TEST_UPD_B)
+
+      // One more that masks it does not bring it back for the first.
+      await SandboxManager.wrapWithSandbox(
+        'true',
+        undefined,
+        config([MASK_B, { name: 'OTHER', mode: 'deny' }]),
+      )
+      const { a, b } = await first.request()
+      expect(a).toBe(REAL.SRT_TEST_UPD_A)
+      expect(b).toStartWith(SENTINEL_PREFIX)
     } finally {
-      for (const [name, value] of Object.entries(env)) {
-        if (value === undefined) delete process.env[name]
-        else process.env[name] = value
+      await first.stop()
+      await own.stop()
+    }
+  }, 30000)
+
+  test("a command's own allowed domains survive an update", async () => {
+    const commandId = 'abcdefghijklmnopqrstuvwxyz012345'
+    const network = { allowedDomains: ['localhost'], deniedDomains: [] }
+    await SandboxManager.reset()
+    await SandboxManager.initialize(config([MASK_A], ['127.0.0.1']))
+    SandboxManager.registerCommandNetworkLists(commandId, network)
+    const command = await startCommand({ network }, commandId)
+    try {
+      expect((await command.request()).a).toBe(REAL.SRT_TEST_UPD_A)
+      SandboxManager.updateConfig(config([MASK_A], ['127.0.0.1', '[::1]']))
+      expect((await command.request()).a).toBe(REAL.SRT_TEST_UPD_A)
+      SandboxManager.updateConfig(config([]))
+      expect((await command.request()).a).toStartWith(SENTINEL_PREFIX)
+    } finally {
+      await command.stop()
+      SandboxManager.unregisterCommandNetworkLists(commandId)
+    }
+  }, 30000)
+
+  test('credentials that one update removes and the next restores work again', async () => {
+    await SandboxManager.reset()
+    await SandboxManager.initialize(config([MASK_A]))
+    const command = await startCommand()
+    try {
+      SandboxManager.updateConfig(config([]))
+      expect((await command.request()).a).toStartWith(SENTINEL_PREFIX)
+      SandboxManager.updateConfig(config([MASK_A]))
+      expect((await command.request()).a).toBe(REAL.SRT_TEST_UPD_A)
+    } finally {
+      await command.stop()
+    }
+  }, 30000)
+
+  test('a credential whose source is gone at the update keeps its value', async () => {
+    const file = join(realpathSync(tmpdir()), `srt-upd-token-${process.pid}`)
+    writeFileSync(file, 'file-secret')
+    const both = (allowedDomains: string[]): SandboxRuntimeConfig => {
+      const base = config([MASK_A], allowedDomains)
+      return {
+        ...base,
+        credentials: {
+          ...base.credentials,
+          files: [{ path: file, mode: 'mask' }],
+        },
       }
+    }
+    try {
+      await SandboxManager.reset()
+      await SandboxManager.initialize(both(['localhost']))
+      await SandboxManager.wrapWithSandbox('true')
+      delete process.env[MASK_A.name]
+      rmSync(file)
+      SandboxManager.updateConfig(both(['localhost', '127.0.0.1']))
+      expect(
+        SandboxManager.getSentinelRegistry()
+          .sentinelsForHost('127.0.0.1', eq)
+          .map(p => p.realValue.toString()),
+      ).toEqual([REAL.SRT_TEST_UPD_A, 'file-secret'])
+    } finally {
+      process.env[MASK_A.name] = REAL.SRT_TEST_UPD_A
+      rmSync(file, { force: true })
     }
   })
 
-  test('nothing is injected after an update that no wrap can use', async () => {
+  test('allowPlaintextInject is taken back by an update', async () => {
     await SandboxManager.reset()
     await SandboxManager.initialize(config([MASK_A]))
-    await SandboxManager.wrapWithSandbox('true')
-    const reg = SandboxManager.getSentinelRegistry()
-    SandboxManager.updateConfig(
-      config([
-        { ...MASK_B, extract: 'absent=(.)', onExtractNoMatch: 'error' },
-        MASK_A,
-      ]),
-    )
-    expect(reg.namesInjectableAt('localhost', eq)).toEqual([])
-    let refused: unknown
-    await SandboxManager.wrapWithSandbox('true').catch((e: unknown) => {
-      refused = e
+    const command = await startCommand()
+    try {
+      const next = config([MASK_A])
+      next.credentials!.allowPlaintextInject = false
+      SandboxManager.updateConfig(next)
+      expect((await command.request()).a).toStartWith(SENTINEL_PREFIX)
+    } finally {
+      await command.stop()
+    }
+  }, 30000)
+
+  test('the first credentials of a session may come with an update', async () => {
+    await SandboxManager.reset()
+    await SandboxManager.initialize({
+      ...config([]),
+      credentials: undefined,
     })
-    expect(String(refused)).toContain('onExtractNoMatch: "error"')
+    SandboxManager.updateConfig(config([MASK_A]))
+    const command = await startCommand()
+    try {
+      expect((await command.request()).a).toBe(REAL.SRT_TEST_UPD_A)
+    } finally {
+      await command.stop()
+    }
+  }, 30000)
+
+  test('a changed pattern masks another credential', async () => {
+    const parts = (extract: string) =>
+      config([{ name: 'SRT_TEST_UPD_C', mode: 'mask', extract }])
+    process.env.SRT_TEST_UPD_C = 'a=AAAA;b=BBBB'
+    try {
+      await SandboxManager.reset()
+      await SandboxManager.initialize(parts('a=(\\w+)'))
+      await SandboxManager.wrapWithSandbox('true')
+      const reg = SandboxManager.getSentinelRegistry()
+      const [[sentinel]] = [...reg.entries()] as [[string, string]]
+      SandboxManager.updateConfig(parts('b=(\\w+)'))
+      await SandboxManager.wrapWithSandbox('true')
+      expect(reg.lookupReal(sentinel)).toBe('AAAA')
+      expect(
+        reg.sentinelsForHost('localhost', eq).map(p => p.realValue.toString()),
+      ).toEqual(['BBBB'])
+    } finally {
+      delete process.env.SRT_TEST_UPD_C
+    }
+  })
+
+  test('a claim that an update newly masks is masked in the next command', async () => {
+    const b64u = (v: object) =>
+      Buffer.from(JSON.stringify(v)).toString('base64url')
+    process.env.SRT_TEST_UPD_C = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({ sub: 'me', email: 'me@real' })}.c2ln`
+    const claims = (maskClaims: string[]) =>
+      config([
+        { name: 'SRT_TEST_UPD_C', mode: 'mask', decode: 'jwt', maskClaims },
+      ])
+    const shown = async () => {
+      const wrapped = await SandboxManager.wrapWithSandbox(
+        'printenv SRT_TEST_UPD_C',
+      )
+      const { stdout } = spawnSync(wrapped, { shell: true, encoding: 'utf8' })
+      return JSON.parse(
+        Buffer.from(stdout.split('.')[1]!, 'base64url').toString(),
+      ) as { sub: string; email: string }
+    }
+    try {
+      await SandboxManager.reset()
+      await SandboxManager.initialize(claims(['sub']))
+      expect((await shown()).email).toBe('me@real')
+      SandboxManager.updateConfig(claims(['sub', 'email']))
+      expect((await shown()).email).toStartWith(SENTINEL_PREFIX)
+    } finally {
+      delete process.env.SRT_TEST_UPD_C
+    }
+  }, 20000)
+
+  describe('with a masked AWS pair', () => {
+    const ENV = {
+      AWS_ACCESS_KEY_ID: 'AKIAIOSFODNN7EXAMPLE',
+      AWS_SECRET_ACCESS_KEY: 'wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLE',
+    }
+    const before = Object.keys(ENV).map(n => [n, process.env[n]] as const)
+    const KEY_ID = { name: 'AWS_ACCESS_KEY_ID', mode: 'mask' } as const
+    const SECRET = { name: 'AWS_SECRET_ACCESS_KEY', mode: 'mask' } as const
+
+    beforeAll(() => void Object.assign(process.env, ENV))
+    afterAll(() => {
+      for (const [name, value] of before) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    })
+
+    /** What an update to `next` leaves: the injectable, and the signing hosts. */
+    async function update(
+      from: SandboxRuntimeConfig,
+      next: SandboxRuntimeConfig,
+    ) {
+      await SandboxManager.reset()
+      await SandboxManager.initialize(from)
+      await SandboxManager.wrapWithSandbox('true')
+      const reg = SandboxManager.getSentinelRegistry()
+      const [keyId] = [...reg.entries()].find(
+        ([, real]) => real === ENV.AWS_ACCESS_KEY_ID,
+      )!
+      const state = () => {
+        const pair = SandboxManager.getAwsPairRegistry().lookup(keyId)
+        return {
+          injected: reg.namesInjectableAt('localhost', eq),
+          signed: pair && hostsNow(pair.injectHosts),
+        }
+      }
+      expect(state()).toEqual({
+        injected: [KEY_ID.name, MASK_A.name],
+        signed: ['localhost'],
+      })
+      SandboxManager.updateConfig(next)
+      return state()
+    }
+    const all = config([KEY_ID, SECRET, MASK_A])
+
+    test('an update without the key id stops signing and injects no secret', async () => {
+      expect(await update(all, config([SECRET, MASK_A]))).toEqual({
+        injected: [MASK_A.name],
+        signed: undefined,
+      })
+    })
+
+    test('an update without the secret stops signing', async () => {
+      expect(await update(all, config([KEY_ID, MASK_A]))).toEqual({
+        injected: [KEY_ID.name, MASK_A.name],
+        signed: undefined,
+      })
+    })
+
+    for (const position of ['first', 'last']) {
+      test(`an update that no wrap can use makes nothing more injectable, the bad entry ${position}`, async () => {
+        const bad = {
+          ...MASK_B,
+          extract: 'absent=(.)',
+          onExtractNoMatch: 'error',
+        } as const
+        const good = [KEY_ID, SECRET, MASK_A]
+        const same = { injected: [KEY_ID.name, MASK_A.name] }
+        expect(
+          await update(
+            all,
+            config(position === 'first' ? [bad, ...good] : [...good, bad]),
+          ),
+        ).toMatchObject(same)
+        let refused: unknown
+        await SandboxManager.wrapWithSandbox('true').catch((e: unknown) => {
+          refused = e
+        })
+        expect(String(refused)).toContain('onExtractNoMatch: "error"')
+        expect(
+          SandboxManager.getSentinelRegistry().namesInjectableAt(
+            'localhost',
+            eq,
+          ),
+        ).toEqual(same.injected)
+      })
+    }
   })
 })
 
@@ -1086,7 +1301,10 @@ describe.if(isLinux)('the secret access key of a masked AWS pair', () => {
     await new Promise<void>(r => upstream.close(() => r()))
   })
 
-  async function sendFromSandbox(injectHosts?: string[]): Promise<void> {
+  async function sendFromSandbox(
+    injectHosts?: string[],
+    credentials?: SandboxRuntimeConfig['credentials'],
+  ): Promise<void> {
     await SandboxManager.reset()
     await SandboxManager.initialize({
       network: { allowedDomains: ['localhost'], deniedDomains: [] },
@@ -1097,6 +1315,7 @@ describe.if(isLinux)('the secret access key of a masked AWS pair', () => {
           { name: 'AWS_SECRET_ACCESS_KEY', mode: 'mask', injectHosts },
         ],
         allowPlaintextInject: true,
+        ...credentials,
       },
     })
     const wrapped = await SandboxManager.wrapWithSandbox(
@@ -1115,6 +1334,33 @@ describe.if(isLinux)('the secret access key of a masked AWS pair', () => {
     expect(seen.key).toBe(ENV.AWS_ACCESS_KEY_ID)
     expect(seen.secret).toStartWith(SENTINEL_PREFIX)
     expect(seen.body).toStartWith(`k=${SENTINEL_PREFIX}`)
+  }, 20000)
+
+  test('is not sent as text when the key id is not set', async () => {
+    delete process.env.AWS_ACCESS_KEY_ID
+    try {
+      await sendFromSandbox()
+    } finally {
+      process.env.AWS_ACCESS_KEY_ID = ENV.AWS_ACCESS_KEY_ID
+    }
+    expect(seen.secret).toStartWith(SENTINEL_PREFIX)
+    expect(seen.body).toStartWith(`k=${SENTINEL_PREFIX}`)
+  }, 20000)
+
+  test('is not sent as text when awsPairs names its variable', async () => {
+    const names = { id: 'SRT_TEST_KEY_ID', secret: 'AWS_ACCESS_KEY_ID' }
+    process.env[names.id] = 'AKIAI44QH8DHBEXAMPLE'
+    try {
+      await sendFromSandbox(undefined, {
+        envVars: Object.values(names).map(name => ({ name, mode: 'mask' })),
+        awsPairs: [
+          { accessKeyIdVar: names.id, secretAccessKeyVar: names.secret },
+        ],
+      })
+    } finally {
+      delete process.env[names.id]
+    }
+    expect(seen.key).toStartWith(SENTINEL_PREFIX)
   }, 20000)
 
   test('is sent to the injectHosts its own entry names', async () => {
