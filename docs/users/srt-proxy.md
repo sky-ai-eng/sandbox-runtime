@@ -31,7 +31,7 @@ inherited file descriptors.
 | `--parent-proxy <url>`                    | Send every allowed request through this `http://` or `https://` proxy, and none directly. See [Behind another proxy](#behind-another-proxy).                                                                                                                                                                                                                                                   |
 | `--parent-proxy-token-file <path>`        | A regular file holding a bearer token for the parent proxy, which must then be `https://` or on loopback.                                                                                                                                                                                                                                                                                      |
 | `--debug`                                 | Log to stderr.                                                                                                                                                                                                                                                                                                                                                                                 |
-| `--version`                               | Print `srt-proxy <version>` (the package version, such as `1.2.3`) on stdout and exit 0. Given anywhere on the command line, it is all that happens: no other flag is read, no descriptor is opened, and nothing is bound. `srt proxy --version` is answered by `srt` itself, with the version alone.                                                                                          |
+| `--version`                               | Print `srt-proxy <version>` (the package version, such as `1.2.3`) on stdout and exit 0. Given anywhere on the command line, it is all that happens: no other flag is read, no descriptor is opened, and nothing is bound.                                                                                                                                                                     |
 
 A typical host:
 
@@ -154,7 +154,8 @@ requests to:
 
 List entries are lower-case DNS names, `*.` wildcards of two labels or more, or
 IP literals, each with an optional `:port`. A CONNECT to a host outside the
-lists, or on the denied list, is refused with 403 without asking the decider.
+lists, or on the denied list, is refused with 403 without asking the decider. A
+denied entry no host can match (`xn--a.example.com`) fails the start.
 The hello carries nothing else.
 
 ### Requests and verdicts

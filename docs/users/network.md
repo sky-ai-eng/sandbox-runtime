@@ -16,6 +16,8 @@ Allowed traffic uses two proxies that `srt` runs on the host: an HTTP proxy for 
 
 An entry may end in `:port` (`api.example.com:443`, `*.example.com:8443`) to match only that destination port. Without a port, an entry matches any port. IPv6 literals must be bracketed (`[::1]`, `[2001:db8::1]:443`). An unbracketed entry with several colons is rejected. A private address, such as `10.0.0.5:8080`, is allowed or refused like any other host.
 
+Entries and destinations are compared as hosts, not as text: case, `bücher.example` for `xn--bcher-kva.example`, `127.1` for `127.0.0.1`, and a dot at the end of the destination make no difference. The same goes for `tlsTerminate.excludeDomains`, `mitmProxy.domains`, and `injectHosts`. An entry no host can match (`evil.com,other.com`) is rejected, and a destination that is not a valid host (`evil.com..`) is refused.
+
 `deniedDomainReasons` says what is blocked and what to use instead, as in `{"github.com:22": "SSH pushes to GitHub are blocked; use an https:// remote"}`. The reason appears in the `<sandbox_violations>` line when the entry denies a connection. An SSH client on port 22 and a client that authenticates to the proxy (as the `GIT_SSH_COMMAND` that `srt` sets does) both receive it, the second as the status phrase of the `403`. Keep reasons under 400 ASCII characters.
 
 `allowLocalBinding` differs by platform:
@@ -60,11 +62,14 @@ The check does not cover:
 
 | Option                                    | Type                   | Default | Meaning                                                                 |
 | ----------------------------------------- | ---------------------- | ------- | ----------------------------------------------------------------------- |
+| `network.tlsTerminate.caCertPath`         | string                 | none    | PEM certificate of the CA to sign with, in place of one `srt` makes.    |
+| `network.tlsTerminate.caKeyPath`          | string                 | none    | PEM private key of `caCertPath`. Set both or neither.                   |
 | `network.tlsTerminate.excludeDomains`     | string array           | none    | Patterns, with the syntax of `allowedDomains`, that are not terminated. |
 | `network.tlsTerminate.extraCaCertPaths`   | string array           | none    | PEM files added to the trust bundle.                                    |
 | `network.tlsTerminate.maxTunnels`         | integer, 1 to 65536    | 256     | The most CONNECT tunnels terminated at once.                            |
 | `network.tlsTerminate.handshakeTimeoutMs` | integer, 100 to 600000 | 10000   | Time a tunnel has to finish its TLS handshake.                          |
 
+- **`caKeyPath`:** Commands cannot read this file, whatever `allowRead` and `filesystem.disabled` say.
 - **`excludeDomains`:** Matching CONNECTs are not decrypted. They obey the allowlist, but `filterRequest` and credential injection do not apply. Use it for mTLS and pinning clients.
 - **`extraCaCertPaths`:** The trust variables `srt` sets (`SSL_CERT_FILE`, and others) replace each tool's own trust configuration, so list site-local roots here. Only `CERTIFICATE` blocks are copied, and unreadable files are skipped.
 - **`maxTunnels`:** Past the limit, a CONNECT gets `503` with `X-Proxy-Error: too-many-tunnels`. Idle keep-alive tunnels count until they close. Excluded hosts do not count.

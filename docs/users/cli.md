@@ -11,7 +11,18 @@ srt --debug curl https://example.com
 
 # With a settings file other than ~/.srt-settings.json
 srt --settings /path/to/srt-settings.json npm install
+
+# A command line for a shell to read, given as one string
+srt -c 'npm ci && npm test'
 ```
+
+`srt`'s own options go before the command. Everything from the command's name on is passed to the command, so `srt git --version` prints git's version. `srt` warns when that includes `--settings` or `--control-fd`, because the command then runs without them. Put `--` before a command that has such an option of its own.
+
+## Exit status
+
+`srt` exits with the command's status. When a signal ends the command, the status is 128 plus the signal's number, as in a shell: 130 for `SIGINT`, 137 for `SIGKILL`, and 143 for `SIGTERM`.
+
+`srt` exits 1 when it does not run the command, or stops it because the [control channel](#the-descriptor) failed.
 
 ## The settings file
 
@@ -43,7 +54,7 @@ Each line replaces the whole config and is validated against the same schema. A 
 | `credentials.sigv4`                                                                               | On the next request, if srt started with a `credentials` block. |
 | Everything else                                                                                   | Not changed.                                                    |
 
-The filesystem rules, the credential masks, `network.parentProxy`, and whether TLS is terminated at all are fixed when the command starts.
+The filesystem rules, the credential masks and the hosts each is injected at, `network.parentProxy`, and whether TLS is terminated at all are fixed when the command starts.
 
 On Windows, a line whose file-access set (`filesystem.*` together with `credentials.files`) differs from the one applied at startup is reported only under `SRT_DEBUG`. The ACL grant is session-wide, so the startup set stays in force. The rest of the line is applied as above.
 

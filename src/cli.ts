@@ -4,6 +4,7 @@ import { quote } from './utils/shell-quote.js'
 import { Command, InvalidArgumentError } from 'commander'
 import { SandboxManager } from './index.js'
 import type { SandboxRuntimeConfig } from './sandbox/sandbox-config.js'
+import { withFixedInjectHosts } from './sandbox/credential-inject-hosts.js'
 import { spawn, type ChildProcess } from 'child_process'
 import { logForDebugging } from './utils/debug.js'
 import { loadConfig, loadConfigFromString } from './utils/config-loader.js'
@@ -11,6 +12,7 @@ import * as readline from 'readline'
 import * as fs from 'fs'
 import * as net from 'net'
 import * as path from 'path'
+import { Writable } from 'stream'
 import { finished } from 'stream/promises'
 import * as os from 'os'
 
@@ -171,6 +173,66 @@ function sandboxedStdio(
   // cannot be re-opened through /proc/self/fd at all (ENXIO).
   stdio.push(fs.openSync('/dev/null', 'r'))
   return stdio
+}
+
+/**
+ * Keep srt's process from making the command's stdout and stderr
+ * non-blocking, which loses output: a write to a full pipe then fails with
+ * EAGAIN instead of waiting for the reader.
+ *
+ * srt, the command, and whatever else the caller gave the same pipe to share
+ * the open file descriptions behind fds 1 and 2, and O_NONBLOCK is set on the
+ * description. The runtime sets it when it opens process.stdout or
+ * process.stderr over a pipe or a socket, on first use, and any stream.pipe()
+ * in the proxies uses both.
+ *
+ * Under Node, run this right before spawning the command. libuv makes an
+ * inherited standard stream blocking again at the spawn, so a stream opened
+ * later stays non-blocking, and one opened earlier is non-blocking until then
+ * for the other processes that hold the pipe.
+ *
+ * Under Bun, run it at the start, before anything is piped: Bun 1.4.2 does
+ * not make the streams blocking again. Its console writes to the descriptors
+ * directly, so streams that open nothing can stand in for its own.
+ */
+function keepStdioBlocking(): void {
+  if (!process.versions.bun) {
+    void process.stdout
+    void process.stderr
+    return
+  }
+  const writerOver = (fd: 1 | 2): Writable =>
+    new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        fs.writeFileSync(fd, chunk)
+        done()
+      },
+    })
+  // Assigned, because Object.defineProperty() opens the stream it replaces.
+  process.stdout = writerOver(1) as typeof process.stdout
+  process.stderr = writerOver(2) as typeof process.stderr
+}
+
+/**
+ * Say so when an option that chooses the command's rules was typed after the
+ * command's name: it is the command's there, and the command runs without
+ * the rules it names. After a `--`, the caller has said whose it is.
+ */
+function warnOfOptionsLeftToCommand(commandArgs: string[]): void {
+  const typed = process.argv.slice(2)
+  const separator = typed.indexOf('--')
+  const afterName = typed.slice(
+    typed.length - commandArgs.length + 1,
+    separator === -1 ? undefined : separator,
+  )
+  const left = ['--settings', '--control-fd'].filter(option =>
+    afterName.some(arg => arg === option || arg.startsWith(`${option}=`)),
+  )
+  if (left.length > 0) {
+    console.error(
+      `Warning: ${left.join(' and ')} went to the command, not to srt. srt's own options go before the command.`,
+    )
+  }
 }
 
 async function main(): Promise<void> {
@@ -355,7 +417,8 @@ async function main(): Promise<void> {
         'protocol; give srt a dedicated read-only end — see docs/users/cli.md)',
       parseControlFd,
     )
-    .allowUnknownOption()
+    // Everything from the command's name on is the command's.
+    .passThroughOptions()
     .action(
       async (
         commandArgs: string[],
@@ -374,8 +437,30 @@ async function main(): Promise<void> {
             process.env.SRT_DEBUG = 'true'
           }
 
+          // Windows has no such flag, and the MXC path below writes the
+          // command's output through these streams.
+          if (process.versions.bun && process.platform !== 'win32') {
+            keepStdioBlocking()
+          }
+
+          // Parsing stops at the first word that is not an option, so these
+          // can hold options meant for srt, --settings among them.
+          if (options.c !== undefined && commandArgs.length > 0) {
+            console.error(
+              `Error: -c takes the whole command as one string, but more arguments follow it: ${quote(commandArgs)}`,
+            )
+            process.exit(1)
+          }
+          warnOfOptionsLeftToCommand(commandArgs)
+
           // Load config from file
-          const configPath = options.settings || getDefaultConfigPath()
+          if (options.settings === '') {
+            refuseSettings(
+              '--settings was given an empty path.',
+              'the rules --settings asked for',
+            )
+          }
+          const configPath = options.settings ?? getDefaultConfigPath()
           const loaded = loadConfig(configPath)
           let runtimeConfig: SandboxRuntimeConfig
           switch (loaded.kind) {
@@ -386,7 +471,7 @@ async function main(): Promise<void> {
               // A settings file that is not there is the documented way to
               // ask for the built-in defaults. One the caller named with
               // --settings is not: those are rules it asked to have applied.
-              if (options.settings) {
+              if (options.settings !== undefined) {
                 refuseSettings(
                   `${configPath} does not exist.`,
                   'the rules --settings asked for',
@@ -503,10 +588,22 @@ async function main(): Promise<void> {
             interrupted.abort(new Error(`interrupted by ${signal}`))
           process.once('SIGINT', interrupt)
           process.once('SIGTERM', interrupt)
+          // What the command started with. Its credentials, and the hosts
+          // each is injected at, are not the control fd's to change.
+          let started: Pick<SandboxRuntimeConfig, 'credentials'> | undefined
           const aboutToSpawn = (): void => {
             interrupted.signal.throwIfAborted()
             process.off('SIGINT', interrupt)
             process.off('SIGTERM', interrupt)
+            const wrappedWith = SandboxManager.getConfig()
+            started = {
+              credentials:
+                wrappedWith?.credentials &&
+                withFixedInjectHosts(
+                  wrappedWith.credentials,
+                  wrappedWith.network.allowedDomains,
+                ),
+            }
           }
 
           // Initialize sandbox with config
@@ -538,7 +635,14 @@ async function main(): Promise<void> {
                 logForDebugging(
                   `Config updated from control fd: ${JSON.stringify(update.config)}`,
                 )
-                SandboxManager.updateConfig(update.config)
+                const { credentials } = started ?? update.config
+                SandboxManager.updateConfig({
+                  ...update.config,
+                  credentials: credentials && {
+                    ...credentials,
+                    sigv4: update.config.credentials?.sigv4,
+                  },
+                })
               } else if (update.kind === 'invalid') {
                 // The caller has to learn its update was dropped, and which
                 // fields made it invalid, whether or not it runs srt with
@@ -567,7 +671,7 @@ async function main(): Promise<void> {
 
           // Determine command string based on mode
           let command: string
-          if (options.c) {
+          if (options.c !== undefined) {
             // -c mode: use command string directly, no escaping
             command = options.c
             logForDebugging(`Command string mode (-c): ${command}`)
@@ -609,12 +713,10 @@ async function main(): Promise<void> {
             }
 
             if (signal) {
-              if (signal === 'SIGINT' || signal === 'SIGTERM') {
-                process.exit(0)
-              } else {
+              if (signal !== 'SIGINT' && signal !== 'SIGTERM') {
                 console.error(`Process killed by signal: ${signal}`)
-                process.exit(1)
               }
+              process.exit(128 + os.constants.signals[signal])
             }
             process.exit(code ?? 0)
           }
@@ -708,6 +810,9 @@ async function main(): Promise<void> {
               interrupted.signal,
             )
             aboutToSpawn()
+            if (!process.versions.bun) {
+              keepStdioBlocking()
+            }
             const spawned = spawn(sandboxedCommand, {
               shell: true,
               stdio: sandboxedStdio(controlFd),
