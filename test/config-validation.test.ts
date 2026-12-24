@@ -421,6 +421,40 @@ describe('Config Validation', () => {
     expect(issue?.message).toContain(reason)
   })
 
+  const parseSysctlRead = (entry: string) =>
+    SandboxRuntimeConfigSchema.safeParse({
+      network: { allowedDomains: [], deniedDomains: [] },
+      filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+      allowSysctlRead: [entry],
+    })
+
+  test.each([
+    'kern.osrevision',
+    'hw.optional.arm.FEAT_SME',
+    'net.routetable.0.0.3.0',
+  ])('should accept allowSysctlRead entry: %s', entry => {
+    expect(parseSysctlRead(entry).success).toBe(true)
+  })
+
+  test.each([
+    ['', 'full name'],
+    ['*', 'full name'],
+    ['kern', 'full name'],
+    ['kern.', 'full name'],
+    ['kern.*', 'full name'],
+    ['kern.osrevision*', 'full name'],
+    ['kern.osrevision\n', 'full name'],
+    ['kern.os revision', 'full name'],
+    ['kern.procargs', 'arguments and environment'],
+    ['kern.procargs2', 'arguments and environment'],
+    ['kern.procargs2.123', 'arguments and environment'],
+  ])('should reject allowSysctlRead entry: %j', (entry, reason) => {
+    const issue = parseSysctlRead(entry).error?.issues[0]
+    expect(issue?.path).toEqual(['allowSysctlRead', 0])
+    expect(issue?.message).toStartWith(`"${entry}" `)
+    expect(issue?.message).toContain(reason)
+  })
+
   test('should use default ripgrep command when not specified', () => {
     const config = {
       network: {

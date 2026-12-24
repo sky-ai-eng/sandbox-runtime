@@ -19,6 +19,7 @@ The profile matches glob patterns itself, so a pattern covers files created afte
 [Configuration](../users/configuration.md#other-options) describes each:
 
 - `allowPty`: pseudo-terminal operations.
+- `allowSysctlRead`: sysctls the command may read, by name.
 - `allowAppleEvents`: `open`, `osascript`, and Apple Events. It removes code-execution isolation.
 - `enableWeakerNetworkIsolation`: access to `com.apple.trustd.agent`, which Go programs need to verify TLS through a MITM proxy.
 - `network.allowUnixSockets`: an allowlist of Unix socket paths. See [Network rules](../users/network.md#unix-sockets).
