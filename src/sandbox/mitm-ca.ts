@@ -35,7 +35,7 @@ const getTBSCertificate = (
  * certificate, and the file itself may be denied to the sandbox.
  */
 const PEM_CERT_BLOCK =
-  /-----BEGIN ((?:X509 |TRUSTED )?CERTIFICATE)-----[\s\S]*?-----END \1-----/g
+  /-----BEGIN ((?:X509 |TRUSTED )?CERTIFICATE)-----[^-]*-----END \1-----/g
 
 /** Whether `pem` holds a private key, alone or beside a certificate. */
 export const holdsPrivateKey = (pem: string): boolean =>
@@ -423,7 +423,7 @@ function loadCA(
   }
   logForDebugging(`[mitm-ca] loaded CA from ${certPath}`)
   return buildMitmCA(certPem, keyPem, v.cert, v.key, {
-    certPath,
+    certPath: resolve(certPath),
     keyPath: resolve(keyPath),
     extraCaCertPaths,
   })

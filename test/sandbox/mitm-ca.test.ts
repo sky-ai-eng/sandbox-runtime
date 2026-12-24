@@ -29,7 +29,10 @@ import {
   validateCaPair,
 } from '../../src/sandbox/mitm-ca.js'
 import { mintLeafCert } from '../../src/sandbox/mitm-leaf.js'
-import type { CredentialsConfig } from '../../src/sandbox/sandbox-config.js'
+import type {
+  CredentialsConfig,
+  SandboxRuntimeConfig,
+} from '../../src/sandbox/sandbox-config.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 import { whichSync } from '../../src/utils/which.js'
 import { isLinux, isMacOS } from '../helpers/platform.js'
@@ -506,6 +509,26 @@ describe('mitm-ca: a private key beside a certificate', () => {
     expect(bundle).not.toContain('PRIVATE KEY')
   })
 
+  test('a key after a certificate that is cut off does not reach the trust bundle', () => {
+    process.env.NODE_EXTRA_CA_CERTS = file(
+      'cut-off.pem',
+      [certPem.slice(0, 200), keyPem, certPem].join('\n'),
+    )
+    const bundle = bundleOf({})
+    expect(bundle).toContain(certPem.trim())
+    expect(bundle).not.toContain('PRIVATE KEY')
+  })
+
+  test('a run of BEGIN lines is read in linear time', () => {
+    process.env.NODE_EXTRA_CA_CERTS = file(
+      'begin-lines.pem',
+      certPem + '-----BEGIN CERTIFICATE-----\n'.repeat(40_000),
+    )
+    const started = performance.now()
+    expect(bundleOf({})).toContain(certPem.trim())
+    expect(performance.now() - started).toBeLessThan(3000)
+  }, 60_000)
+
   test('caCertPath: only its certificates reach the trust bundle', () => {
     delete process.env.NODE_EXTRA_CA_CERTS
     const bundle = bundleOf({ caCertPath: combined, caKeyPath: keyPath })
@@ -519,7 +542,7 @@ describe('mitm-ca: a private key beside a certificate', () => {
     async function stdoutIn(
       command: string,
       tlsTerminate: { caCertPath?: string; caKeyPath?: string },
-      filesystem: { denyRead?: string[]; allowRead?: string[] },
+      filesystem: Partial<SandboxRuntimeConfig['filesystem']>,
       credentials?: CredentialsConfig,
     ): Promise<string> {
       await SandboxManager.initialize({
@@ -581,6 +604,41 @@ describe('mitm-ca: a private key beside a certificate', () => {
       },
       20000,
     )
+
+    test('nor when the host has changed folder since it was named', async () => {
+      const cwd = process.cwd()
+      await SandboxManager.initialize({
+        network: {
+          allowedDomains: [],
+          deniedDomains: [],
+          tlsTerminate: {
+            caCertPath: relative('.', combined),
+            caKeyPath: relative('.', keyFile),
+          },
+        },
+        filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+      })
+      process.chdir(tmpdir())
+      try {
+        const wrapped = await SandboxManager.wrapWithSandbox(
+          `echo ran; cat '${combined}' '${keyFile}'`,
+        )
+        const { stdout } = spawnSync(wrapped, { shell: true, encoding: 'utf8' })
+        expect(stdout).toBe('ran\n')
+      } finally {
+        process.chdir(cwd)
+      }
+    }, 20000)
+
+    test('nor with filesystem.disabled', async () => {
+      const stdout = await stdoutIn(
+        `echo ran; cat '${keyFile}' '${combined}'; head -c 10 '${certPath}'; ` +
+          `head -c 10 "$SSL_CERT_FILE"`,
+        { caCertPath: combined, caKeyPath: keyFile },
+        { disabled: true },
+      )
+      expect(stdout).toBe('ran\n-----BEGIN-----BEGIN')
+    }, 20000)
 
     test('a certificate file of the caller that holds the key too cannot be read', async () => {
       const stdout = await stdoutIn(
