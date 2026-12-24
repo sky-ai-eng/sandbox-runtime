@@ -529,7 +529,7 @@ describe.skipIf(NO_SCRIPT !== '')(`sshConnectScript${NO_SCRIPT}`, () => {
     `no process of a live tunnel has the credential in its arguments, and none outlives ssh${NO_SANDBOX}`,
     async () => {
       // A far side that never leaves: it is the listener that has to end the
-      // tunnel, at the end of what nc sends.
+      // tunnel, soon after the end of what nc sends.
       const far = await tcp(sock => sock.write('up'))
       await SandboxManager.reset()
       await SandboxManager.initialize({

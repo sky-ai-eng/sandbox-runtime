@@ -76,15 +76,34 @@ describe.each(RUNS.map(run => ({ ...run, run })))(
       60_000,
     )
 
+    test('a client that ends its side and waits: it gets the whole answer', async () => {
+      expect(
+        await outcome(
+          'the client has ended, and the origin answers bit by bit',
+        ),
+      ).toBe(0)
+    }, 60_000)
+
     test.each([
       'the client is gone, with an answer queued for it',
       'the origin fails',
       'the origin fails, and the client never reads',
       'the client has ended, and never reads its answer',
+      'the client has ended, and the origin never answers',
     ])(
       '%s: both sides are closed',
       async scenario => {
         expect(await outcome(scenario)).toBe('closed')
+      },
+      60_000,
+    )
+
+    test.skipIf(queuesNoUpload)(
+      'the client has ended, and the origin takes nothing: both sides are closed',
+      async () => {
+        expect(
+          await outcome('the client has ended, and the origin takes nothing'),
+        ).toBe('closed')
       },
       60_000,
     )

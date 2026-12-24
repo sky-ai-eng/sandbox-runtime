@@ -34,7 +34,7 @@ describe.if(isLinux || isMacOS)('temp objects when the process ends', () => {
     // is a matter of timing, which would leave the outcome to chance.
     writeFileSync(
       join(BASE, 'socat'),
-      '#!/bin/sh\nexec socat "$1,unlink-close=0" "$2"\n',
+      '#!/bin/sh\nexec socat "$1" "$2,unlink-close=0" "$3"\n',
       { mode: 0o755 },
     )
   })

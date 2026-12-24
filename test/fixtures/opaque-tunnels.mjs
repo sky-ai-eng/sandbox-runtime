@@ -11,7 +11,9 @@ const dist = f => new URL(`../../dist/sandbox/${f}.js`, import.meta.url).href
 const { createHttpProxyServer } = await import(dist('http-proxy'))
 const { createMuxProxyServer } = await import(dist('mux-proxy'))
 const { createSocksProxyServer } = await import(dist('socks-proxy'))
-const { TUNNEL_TIMEOUTS } = await import(dist('tls-terminate-proxy'))
+const { HALF_CLOSED, TUNNEL_TIMEOUTS } = await import(
+  dist('tls-terminate-proxy')
+)
 
 const ROUTE = process.argv[2]
 /** Small beside a socket's own queue, so that no write goes far past a mark. */
@@ -137,10 +139,13 @@ const scenarios = {
     return missing(client, sent)
   },
   async 'the client closes on a slow origin'() {
+    HALF_CLOSED.silentMs = 200
     const { client, origin, proxy } = await openTunnel()
     const sent = await fill(client, () => proxy.upstream.writableLength > 0)
     client.end()
     await until('the end', () => proxy.client.readableEnded)
+    // What is queued for the origin has longer than a silent tunnel.
+    await sleep(600)
     return missing(origin, sent)
   },
   async 'the client is gone, with an answer queued for it'() {
@@ -169,6 +174,36 @@ const scenarios = {
     await fill(origin, () => proxy.client.writableLength > 0)
     client.end()
     origin.end()
+    return allClosed(proxy.client, proxy.upstream)
+  },
+  async 'the client has ended, and the origin answers bit by bit'() {
+    TUNNEL_TIMEOUTS.stalledMs = HALF_CLOSED.silentMs = 1_000
+    const { client, origin } = await openTunnel()
+    origin.allowHalfOpen = true
+    origin.resume()
+    client.end('request')
+    await once(origin, 'end')
+    // Each just within the limit, which is on silence.
+    for (let i = 0; i < 4; i++) {
+      await sleep(900)
+      origin.write(CHUNK)
+    }
+    origin.end()
+    return missing(client, 4 * CHUNK.length)
+  },
+  async 'the client has ended, and the origin never answers'() {
+    TUNNEL_TIMEOUTS.stalledMs = HALF_CLOSED.silentMs = 200
+    const { client, origin, proxy } = await openTunnel()
+    origin.allowHalfOpen = true
+    origin.resume()
+    client.resume().end('request')
+    return allClosed(client, proxy.client, proxy.upstream)
+  },
+  async 'the client has ended, and the origin takes nothing'() {
+    TUNNEL_TIMEOUTS.stalledMs = HALF_CLOSED.silentMs = 200
+    const { client, proxy } = await openTunnel()
+    await fill(client, () => proxy.upstream.writableLength > 0)
+    client.end()
     return allClosed(proxy.client, proxy.upstream)
   },
   // The last, since it closes the proxy.

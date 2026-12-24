@@ -304,6 +304,9 @@ export const TUNNEL_TIMEOUTS: TunnelTimeouts = {
   stalledMs: 300_000,
 }
 
+/** How long an opaque tunnel stays silent once its client has ended its side. */
+export const HALF_CLOSED = { silentMs: 10_000 }
+
 /** A tunnel with something under way is looked at this many times in a timeout. */
 const LOOKS = 5
 
@@ -891,18 +894,48 @@ export function closeAfterFlush(
  * the upstream. A client that fails takes the upstream with it. `open` holds
  * the upstream until it closes, which can be after the client has, for the
  * proxy to destroy when it closes itself.
+ *
+ * A client that has ended may be waiting for the answer, or may be gone: the
+ * two look the same until something is sent to it. So its end is passed on to
+ * the upstream, and the tunnel stays open until nothing has moved for
+ * `silentMs`, or for `stalledMs` while something is queued. The first is short
+ * because what a client leaves behind waits for it: the ProxyCommand of an ssh
+ * that was killed, and on Linux a relay process.
  */
 export function relayTunnel(
   client: Duplex,
   upstream: Socket,
   open: Set<Socket>,
+  silentMs = HALF_CLOSED.silentMs,
 ): void {
   open.add(upstream)
   readBeforeClosing(upstream)
   upstream.pipe(client, { end: false })
   // Later, so that an error held until now comes first and can be answered.
   upstream.once('end', () => setImmediate(() => client.end()))
+  client.allowHalfOpen = true
   client.pipe(upstream)
+  client.once('end', () => {
+    if (upstream.destroyed) return
+    // On Node, a write that is still waiting holds the process open anyway.
+    upstream.unref()
+    // Not the socket's own setTimeout(): under Bun before 1.5.0 it does not
+    // fire while a write is waiting.
+    let queued = upstream.writableLength + client.writableLength
+    let moved = false
+    let still = 0
+    upstream.on('data', () => (moved = true))
+    const silent = setInterval(() => {
+      const before = queued
+      queued = upstream.writableLength + client.writableLength
+      still = moved || queued !== before ? 0 : still + silentMs / LOOKS
+      moved = false
+      if (still >= (queued > 0 ? TUNNEL_TIMEOUTS.stalledMs : silentMs))
+        upstream.destroy()
+    }, silentMs / LOOKS)
+    silent.unref?.()
+    upstream.once('close', () => clearInterval(silent))
+  })
   upstream.on('error', () => upstream.destroy())
   // After the pipes: closing, they pause what closeAfterFlush reads on.
   upstream.once('close', () => {
@@ -910,11 +943,9 @@ export function relayTunnel(
     closeAfterFlush(client, () => {})
   })
   client.once('close', () => {
-    if (client.readableEnded && upstream.writableLength > 0) {
-      // On Node, a write that is still waiting holds the process open anyway.
-      upstream.unref()
+    if (client.readableEnded && upstream.writableLength > 0)
       closeAfterFlush(upstream, () => {})
-    } else upstream.destroy()
+    else upstream.destroy()
   })
 }
 

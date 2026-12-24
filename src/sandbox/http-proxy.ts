@@ -43,6 +43,7 @@ const ALLOWLIST_DENY = [
 import {
   peekForClientHello,
   relayTunnel,
+  TUNNEL_TIMEOUTS,
   terminateAndForward,
   type TunnelTimeouts,
 } from './tls-terminate-proxy.js'
@@ -985,17 +986,13 @@ export function createHttpProxyServer(options: HttpProxyServerOptions): Server {
         socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       }
       disarmDecisionWindowEof()
-      // An established tunnel relays each TCP direction independently: a
-      // client that half-closes (FIN after its request bytes) must still
-      // receive the upstream's reply. Without this, runtimes that default
-      // http-server sockets to allowHalfOpen=false auto-close the client
-      // side on FIN and the reply is lost.
-      socket.allowHalfOpen = true
       // Forward any bytes the client sent in the same packet as the CONNECT
       // (Node delivers these as the `head` buffer, not via the socket stream),
       // plus anything the ClientHello sniff consumed when mitmCA is on.
       if (head.length) upstream.write(head)
-      relayTunnel(socket, upstream, openUpstreams)
+      // The longer wait is for a client that connects here itself: the front
+      // end closes its side of the others after its own.
+      relayTunnel(socket, upstream, openUpstreams, TUNNEL_TIMEOUTS.stalledMs)
       upstream.on('error', err => {
         logForDebugging(`CONNECT tunnel failed: ${describeError(err)}`, {
           level: 'error',

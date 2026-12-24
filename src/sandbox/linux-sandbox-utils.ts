@@ -55,6 +55,7 @@ import {
 } from './host-programs.js'
 import { makeSocketDir, removeSocketDir } from './socket-dirs.js'
 import type { SeccompConfig } from './sandbox-config.js'
+import { HALF_CLOSED } from './tls-terminate-proxy.js'
 
 export interface LinuxNetworkBridgeContext {
   /** Holds the sockets, and nothing else. */
@@ -1557,6 +1558,13 @@ export async function initializeLinuxNetworkBridge(
   }
 }
 
+/**
+ * How long a relay stays once one side has ended and nothing more comes from
+ * the other. socat's own 0.5 s would lose the answer to a client that ends its
+ * side and waits. As long as the proxies wait (see relayTunnel).
+ */
+const SOCAT_WAIT = `-t${HALF_CLOSED.silentMs / 1000}`
+
 async function startBridges(
   httpProxyPort: number,
   socksProxyPort: number,
@@ -1570,6 +1578,7 @@ async function startBridges(
 
   // Start HTTP bridge
   const httpSocatArgs = [
+    SOCAT_WAIT,
     `UNIX-LISTEN:${httpSocketPath},fork,reuseaddr`,
     `TCP:localhost:${httpProxyPort},keepalive,keepidle=10,keepintvl=5,keepcnt=3`,
   ]
@@ -1614,6 +1623,7 @@ async function startBridges(
   } else {
     socksSockPath = socksSocketPath
     const socksSocatArgs = [
+      SOCAT_WAIT,
       `UNIX-LISTEN:${socksSocketPath},fork,reuseaddr`,
       `TCP:localhost:${socksProxyPort},keepalive,keepidle=10,keepintvl=5,keepcnt=3`,
     ]
@@ -1837,7 +1847,7 @@ function buildSandboxScript(
 ): string {
   // Host filesystem is bind-mounted into the sandbox, so socatPath resolves
   // to the same binary inside bwrap.
-  const socat = quote([socatPath])
+  const socat = quote([socatPath, SOCAT_WAIT])
   // socat's own backlog is 5. A connection that finds the queue full is
   // dropped, and tried again after 1 s, then 2 s, 4 s and so on: of a package
   // installer's burst, some wait for a minute. The kernel caps the number.
