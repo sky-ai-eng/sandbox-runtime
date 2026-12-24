@@ -3627,11 +3627,13 @@ export async function wrapCommandWithSandboxLinux(
         // JVMs ignore the proxy env vars above; the agent jar translates
         // them into system properties + an Authenticator at JVM start
         // (see java-proxy-agent.ts). Composed against the inherited value
-        // so a caller's own JAVA_TOOL_OPTIONS survives.
+        // so a caller's own JAVA_TOOL_OPTIONS survives: the masked one when
+        // it is masked, since this --setenv replaces the one above.
         const javaToolOptions = buildJavaToolOptions({
           agentJarPath: javaAgentJarPath,
           unsetEnvVars,
-          inherited: process.env.JAVA_TOOL_OPTIONS,
+          inherited:
+            setEnvVars?.JAVA_TOOL_OPTIONS ?? process.env.JAVA_TOOL_OPTIONS,
         })
         if (javaToolOptions !== undefined) {
           bwrapArgs.push('--setenv', 'JAVA_TOOL_OPTIONS', javaToolOptions)
