@@ -290,75 +290,20 @@ describe('generateProxyEnvVars', () => {
       expect(https.stderr).toContain('403 host is not on the allow list')
     }, 30000)
 
-    /**
-     * What git's `store` helper holds after an `ls-remote` through the proxy,
-     * for which it had the remote's password. `ambient` is git configuration
-     * the caller's own environment carries.
-     */
-    async function storedAfterLsRemote(
-      git: string,
-      gitconfig: string,
-      ambient: Array<[key: string, value: string]> = [],
-    ): Promise<string> {
+    it("git's credential helper serves the remote and is not given the proxy's credential", async () => {
       const store = join(home, '.git-credentials')
       writeFileSync(store, `http://me:pw@127.0.0.1%3a${originPort}\n`)
-      writeFileSync(join(home, '.gitconfig'), gitconfig)
-      const env = Object.fromEntries([
-        ['GIT_CONFIG_COUNT', ambient.length ? `${ambient.length}` : undefined],
-        ...ambient.flatMap(([key, value], i) => [
-          [`GIT_CONFIG_KEY_${i}`, key],
-          [`GIT_CONFIG_VALUE_${i}`, value],
-        ]),
-      ]) as Record<string, string | undefined>
-      const saved = Object.keys(env).map(k => [k, process.env[k]] as const)
-      const set = (name: string, value: string | undefined): void => {
-        if (value === undefined) delete process.env[name]
-        else process.env[name] = value
-      }
-      try {
-        for (const [name, value] of Object.entries(env)) set(name, value)
-        // The empty lists send git through the proxy to loopback.
-        const r = await run(
-          `export HOME=${home} GIT_TERMINAL_PROMPT=0 NO_PROXY= no_proxy=; ${git} ls-remote http://127.0.0.1:${originPort}/repo.git`,
-        )
-        expect(r.stdout, r.stderr).toBe(REFS)
-      } finally {
-        for (const [name, value] of saved) set(name, value)
-      }
-      return readFileSync(store, 'utf8')
-    }
-    // The empty entry drops a helper of the host's own system-wide config.
-    const STORE = '[credential]\n\thelper =\n\thelper = store\n'
-
-    it.each([
-      ['as it is', 'git'],
-      [
-        'without GIT_CONFIG_PARAMETERS, as pre-commit runs it',
-        'env -u GIT_CONFIG_PARAMETERS git',
-      ],
-      [
-        'with a GIT_CONFIG_COUNT of its own',
-        'env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=never git',
-      ],
-    ])(
-      "git %s: its credential helper serves the remote and is not given the proxy's credential",
-      async (_, git) => {
-        const stored = await storedAfterLsRemote(git, STORE)
-        expect(stored).toContain('me:pw@')
-        expect(stored).not.toContain(SandboxManager.getProxyAuthToken()!)
-      },
-      30000,
-    )
-
-    it("a helper the caller's GIT_CONFIG_COUNT sets still serves the remote, and is not given the proxy's credential either", async () => {
-      const stored = await storedAfterLsRemote(
-        'env -u GIT_CONFIG_PARAMETERS git',
-        '',
-        [
-          ['credential.helper', ''],
-          ['credential.helper', 'store'],
-        ],
+      // The empty entry drops a helper of the host's own system-wide config.
+      writeFileSync(
+        join(home, '.gitconfig'),
+        '[credential]\n\thelper =\n\thelper = store\n',
       )
+      // The empty lists send git through the proxy to loopback.
+      const r = await run(
+        `HOME=${home} GIT_TERMINAL_PROMPT=0 NO_PROXY= no_proxy= git ls-remote http://127.0.0.1:${originPort}/repo.git`,
+      )
+      expect(r.stdout, r.stderr).toBe(REFS)
+      const stored = readFileSync(store, 'utf8')
       expect(stored).toContain('me:pw@')
       expect(stored).not.toContain(SandboxManager.getProxyAuthToken()!)
     }, 30000)

@@ -47,8 +47,6 @@ child.on('exit', async code => {
 })
 ```
 
-On macOS and Linux, spawn the wrapped command with your process's own environment. The wrapped command adds its git settings to the `GIT_CONFIG_COUNT` found there. One that you set only for the spawned process is replaced, and one that you leave out of its environment makes git fail with `missing config key`.
-
 On macOS the wrapped command starts through `srt-session`, which runs the command in a session of its own. The process you spawn is `srt-session`: it passes the signals you send it on to the command, exits as the command did, and kills the command when it is killed or your process exits. `initialize` fails when it is missing. An application that bundles the library ships `vendor/macos-session/bin/srt-session` beside it, outside the allowed write paths, and names it with `macosSessionHelperPath`. `initialize` fails when that file lies in one. See [Session and terminal](../platforms/macos.md#session-and-terminal).
 
 ## Violation attribution

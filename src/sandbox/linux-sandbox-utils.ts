@@ -1662,9 +1662,6 @@ const RELAYS_LISTEN = [
   'unset _srt_since _srt_now _srt_up _srt_counts _srt_kind _srt_skip _srt_inuse _srt_http _srt_socks',
 ]
 
-/** Where the HTTP proxy listens on the sandbox's own loopback. */
-const SANDBOX_HTTP_PROXY_PORT = 3128
-
 /**
  * Build the command that runs inside the sandbox.
  * Sets up HTTP proxy on port 3128 and SOCKS proxy on port 1080
@@ -1695,7 +1692,7 @@ function buildSandboxCommand(
     `{ ${socat} TCP6-LISTEN:${port},ipv6only=0,${listen} UNIX-CONNECT:${socketPath} || ` +
     `exec ${socat} TCP4-LISTEN:${port},${listen} UNIX-CONNECT:${socketPath}; } >/dev/null 2>&1 &`
   const socatCommands = [
-    relay(SANDBOX_HTTP_PROXY_PORT, httpSocketPath),
+    relay(3128, httpSocketPath),
     '_srt_http=$!',
     relay(1080, socksSocketPath),
     '_srt_socks=$!',
@@ -3557,20 +3554,21 @@ export async function wrapCommandWithSandboxLinux(
       }
     }
 
-    // ========== GIT CONFIG (safe.directory, proxy credential) ==========
+    // ========== GIT CONFIG (safe.directory) ==========
     // Under `--unshare-user` the repo owner's uid is unmapped so git
     // sees dubious ownership. `buildPosixGitSafeDirEnv` composes
     // against the child's actual starting env (process.env inherited,
     // unsetEnvVars dropped, setEnvVars overlaid) so an ambient
     // GIT_CONFIG_COUNT is continued, not clobbered.
-    const gitCfg = buildPosixGitSafeDirEnv({
-      safeDirs: gitSafeDirectories ?? [],
-      tokenProxyPort: proxyAuthToken ? SANDBOX_HTTP_PROXY_PORT : undefined,
-      unsetEnvVars,
-      setEnvVars,
-    })
-    for (const [name, value] of Object.entries(gitCfg)) {
-      bwrapArgs.push('--setenv', name, value)
+    if (gitSafeDirectories && gitSafeDirectories.length > 0) {
+      const gitCfg = buildPosixGitSafeDirEnv({
+        safeDirs: gitSafeDirectories,
+        unsetEnvVars,
+        setEnvVars,
+      })
+      for (const [name, value] of Object.entries(gitCfg)) {
+        bwrapArgs.push('--setenv', name, value)
+      }
     }
 
     // ========== NETWORK RESTRICTIONS ==========
@@ -3610,7 +3608,7 @@ export async function wrapCommandWithSandboxLinux(
         // HTTP_PROXY points to the socat listener inside the sandbox (port 3128)
         // which forwards to the Unix socket that bridges to the host's proxy server
         const proxyEnv = generateProxyEnvVars(
-          SANDBOX_HTTP_PROXY_PORT,
+          3128, // Internal HTTP listener port
           1080, // Internal SOCKS listener port
           caCertPath,
           proxyAuthToken,
