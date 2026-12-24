@@ -734,6 +734,9 @@ describe.if(!isWindows)('precedence between the read lists', () => {
       expect(denies(profile, TOKEN)).toBe(true)
     })
 
+    // With the links where no command can replace them.
+    const linksStay = { allowWrite: [join(ROOT, 'elsewhere')] }
+
     it.each<[string, string, boolean]>([
       [join(LINKED_DIR, 'deep'), join(LINKED_DIR, 'deep', 'token'), true],
       [join(LINKED_DIR, 'deep'), DEEP_TOKEN, true],
@@ -746,17 +749,16 @@ describe.if(!isWindows)('precedence between the read lists', () => {
     ])(
       'an allow is emitted under both spellings of its name: %s, %s: %p',
       (allow, file, matches) => {
-        const profile = profileOf({
-          denyOnly: [VAULT],
-          allowWithinDeny: [allow],
-        })
-        expect(allows(profile, file)).toBe(matches)
+        const config = { denyOnly: [VAULT], allowWithinDeny: [allow] }
+        expect(allows(profileOf(config, linksStay), file)).toBe(matches)
       },
     )
 
     it('both spellings of an allow count against the denies around it', () => {
       const nested = { denyOnly: [DEEP], allowWithinDeny: [LINKED_DIR] }
-      expect(lateDenies(profileOf(nested))).toContain(`  (subpath "${DEEP}")\n`)
+      expect(lateDenies(profileOf(nested, linksStay))).toContain(
+        `  (subpath "${DEEP}")\n`,
+      )
 
       const minus = (allow: string): string =>
         `(require-not (subpath "${allow}"))`
@@ -764,7 +766,9 @@ describe.if(!isWindows)('precedence between the read lists', () => {
         denyOnly: [join(VAULT, '**', 'token')],
         allowWithinDeny: [join(LINKED_DIR, 'deep', 'token')],
       }
-      expect(lateDenies(profileOf(covered))).toContain(minus(DEEP_TOKEN))
+      expect(lateDenies(profileOf(covered, linksStay))).toContain(
+        minus(DEEP_TOKEN),
+      )
       expect(unlinkDenies(covered, [VAULT])).toContain(minus(DEEP_TOKEN))
       expect(
         unlinkDenies(

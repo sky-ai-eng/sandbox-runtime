@@ -32,6 +32,14 @@ On Linux and Windows, `denyWrite` also wins when its entry is at or above the `a
 
 A `denyRead` entry that is more specific than the `allowRead` region around it stays denied. With `allowRead: ["."]`, both `denyRead: ["**/.env"]` and `denyRead: ["./secrets"]` still apply.
 
+## `allowRead` through links (Linux and macOS)
+
+An `allowRead` entry is not opened when its path goes through a symbolic link that a sandboxed command could have put there: a link inside an allowed write path, in a folder you can write. Otherwise a command could replace `src` with a link to a denied folder, and with `allowRead: ["./src/out"]` the next command could read that folder's `out`.
+
+This applies to your own links too, since the sandbox cannot tell them apart. With `data` a link to `/mnt/data`, and `denyRead: ["/mnt"]`, the entry `./data/set1` opens nothing. Name the path the link leads to: `allowRead: ["/mnt/data/set1"]`. With `SRT_DEBUG` set, a warning names the entry and the link.
+
+A link elsewhere is followed. An entry that is itself a link opens only the link.
+
 ## Writes through links (Linux and macOS)
 
 A write is judged by where it lands, after symbolic links are followed. A link inside an allowed write path that leads out of it gives a command nothing, and the write is refused. On Linux, a file outside the allowed write paths that already has a hard link inside one can be written through that link (a sandboxed command cannot create such a link), and on macOS nothing is promised for such a file.

@@ -513,15 +513,19 @@ describe.if(isLinux)('Linux sandbox — mount-plan record and ordering', () => {
     const proj = tempTree({ 'real/.env.example': 'ok' })
     symlinkSync(join(proj, 'real'), join(proj, 'link'))
     const file = join(proj, 'real/.env.example')
-    const wrapped = await wrapCommandWithSandboxLinux({
-      ...baseParams,
-      readConfig: {
-        denyOnly: [file],
-        allowWithinDeny: [join(proj, 'link/.env.example')],
-      },
-      writeConfig: { allowOnly: [proj], denyWithinAllow: [] },
-    })
-    expect(wrapped).not.toContain(`--ro-bind /dev/null ${file}`)
+    const wrapWritable = (writable: string): Promise<string> =>
+      wrapCommandWithSandboxLinux({
+        ...baseParams,
+        readConfig: {
+          denyOnly: [file],
+          allowWithinDeny: [join(proj, 'link/.env.example')],
+        },
+        writeConfig: { allowOnly: [writable], denyWithinAllow: [] },
+      })
+    const mask = `--ro-bind /dev/null ${file}`
+    expect(await wrapWritable(join(proj, 'real'))).not.toContain(mask)
+    // Not through one that a command can replace.
+    expect(await wrapWritable(proj)).toContain(mask)
   })
 
   it('still hides a root child under a root deny when an allowRead entry is a symlink to it', async () => {

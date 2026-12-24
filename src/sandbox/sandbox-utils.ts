@@ -3,7 +3,7 @@ import * as path from 'path'
 import * as fs from 'fs'
 import { getPlatform } from '../utils/platform.js'
 import { logForDebugging } from '../utils/debug.js'
-import { realPathOf } from '../utils/real-path.js'
+import { realPathOf, wayTo } from '../utils/real-path.js'
 import { trimTrailingSeparators } from '../utils/trailing-separators.js'
 import {
   denyGlobRegex,
@@ -664,6 +664,63 @@ export function nameLocation(
   if (p === '/') return p
   const parent = canonicalOf(path.dirname(p))
   return `${parent === '/' ? '' : parent}/${path.basename(p)}`
+}
+
+/** Whether this user can put a link in the directory `dir`, or remove one. */
+function canChangeNamesIn(dir: string): boolean {
+  try {
+    fs.accessSync(dir, fs.constants.W_OK)
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EROFS') return false
+  }
+  try {
+    // Its mode is then theirs to give back.
+    return fs.statSync(dir).uid === process.getuid?.()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The first link on the way to `p`, `p` included, that a sandboxed command
+ * can have put there: `isWritable` answers whether the sandbox lets a command
+ * write a path. POSIX only.
+ *
+ * THREAT: with `src` in an allowed write path, a command makes it a link to
+ * a read-denied directory. Followed there, `allowRead: ["src/out"]` opens
+ * whatever that directory has by the name `out` to the next command.
+ */
+export function plantableLinkTo(
+  p: string,
+  isWritable: (link: string) => boolean,
+): string | undefined {
+  const turns: string[] = []
+  try {
+    wayTo(p, at => turns.push(at))
+  } catch {
+    // It leads nowhere. What was passed on the way is in `turns`.
+  }
+  return turns.find(at => {
+    try {
+      if (!fs.lstatSync(at).isSymbolicLink()) return false
+      const holder = realPathOf(path.dirname(at))
+      return (
+        isWritable(path.join(holder, path.basename(at))) &&
+        canChangeNamesIn(holder)
+      )
+    } catch {
+      return true
+    }
+  })
+}
+
+/** Says that an allowRead entry is not followed, and what to write instead. */
+export function warnOfPlantableLink(entry: string, link: string): void {
+  logForDebugging(
+    `[Sandbox] allowRead does not open ${entry}: ${link} is a symbolic link that a sandboxed command can replace. Name the path it leads to instead.`,
+    { level: 'warn' },
+  )
 }
 
 /** `process.cwd()`, or undefined where that throws: it has been removed. */

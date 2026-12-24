@@ -28,6 +28,8 @@ import {
   workingDirectory,
   scanMandatoryDenyPaths,
   DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
+  plantableLinkTo,
+  warnOfPlantableLink,
 } from './sandbox-utils.js'
 import type {
   FsReadRestrictionConfig,
@@ -2121,16 +2123,37 @@ async function generateFilesystemArgs(
     allowedWritePaths.includes(candidatePath)
   // Resolves symlinks, so computed on first use, which is after the
   // mandatory-deny scan.
-  let readAllowPathsMemo: string[] | undefined
-  const readAllowPaths = (): string[] =>
-    (readAllowPathsMemo ??= (readConfig?.allowWithinDeny || []).map(p =>
-      normalizePathForSandbox(p, { literal: true }),
-    ))
   let ownReadAllowPathsMemo: string[] | undefined
   const ownReadAllowPaths = (): string[] =>
     (ownReadAllowPathsMemo ??= (readConfig?.ownAllowWithinDeny ?? []).map(p =>
       normalizePathForSandbox(p, { literal: true }),
     ))
+  let readAllowPathsMemo: string[] | undefined
+  const readAllowPaths = (): string[] =>
+    (readAllowPathsMemo ??= withoutPlantableLinks(
+      (readConfig?.allowWithinDeny || []).map(p =>
+        normalizePathForSandbox(p, { literal: true }),
+      ),
+    ))
+  // Such an entry is left out whole: a mount follows the links on its path.
+  // The library's own files are where it put them.
+  const withoutPlantableLinks = (allowPaths: string[]): string[] => {
+    const own = new Set(ownReadAllowPaths())
+    const linkTo = new Map<string, string | undefined>()
+    return allowPaths.filter(p => {
+      if (own.has(p)) return true
+      const holder = path.dirname(p)
+      if (!linkTo.has(holder)) {
+        const link = plantableLinkTo(
+          holder,
+          at => !writeConfig || isWithinAnyAllowedWritePath(at),
+        )
+        linkTo.set(holder, link)
+        if (link !== undefined) warnOfPlantableLink(p, link)
+      }
+      return linkTo.get(holder) === undefined
+    })
+  }
   // The denyOnly entries that are credential denies, as they are spelled
   // there, and what may be an exception to a read deny of either kind.
   const credentialDenies = new Set(
