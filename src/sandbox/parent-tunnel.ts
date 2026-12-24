@@ -7,7 +7,7 @@
  * told why it refused.
  */
 
-import { constants } from 'node:fs'
+import { constants, readSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { Agent, type AgentOptions, type RequestOptions } from 'node:https'
 import { connect, isIP, type Socket } from 'node:net'
@@ -113,7 +113,7 @@ export class ParentTunnelAgent extends Agent {
       for (const settled of ['secureConnect', 'close'])
         socket.once(settled, () => clearTimeout(overdue))
       tunnel.setKeepAlive(true, 1000)
-      holdWriteErrorUntilRead(tunnel)
+      readBeforeClosing(tunnel)
       tunnel.on('data', (chunk: Buffer) => {
         if (!carrier.push(chunk)) tunnel.pause()
       })
@@ -154,24 +154,70 @@ function holdWritesUntilDrained(socket: Duplex, carrier: Duplex): void {
   socket._writev = undefined
   socket._write = (chunk, encoding, done) =>
     write(chunk, encoding, err => {
-      if (err || !carrier.writableNeedDrain) done(err)
+      // Once a close_notify is in, Bun fails writes before it emits 'end'. An
+      // error then would cut short an answer that has arrived whole.
+      if (err && socket.readable) socket.once('end', () => done(err))
+      else if (err || !carrier.writableNeedDrain) done(err)
       else carrier.once('drain', done)
     })
 }
 
 /**
- * A failed write closes a socket with its input unread. That would lose the
- * answer of an upstream that refuses an upload and hangs up. On macOS, Bun
- * before 1.5.0 has closed the socket by the time it reports the error, and the
- * answer can be lost all the same.
+ * An error closes a socket with its input unread. That would lose the end of
+ * an answer that is read slowly, and the answer of an upstream that refuses
+ * an upload and hangs up. Nothing more arrives once the other side has failed
+ * or ended, so what has is passed on then, however slowly it is being read.
  */
-function holdWriteErrorUntilRead(tunnel: Socket): void {
+export function readBeforeClosing(tunnel: Socket): void {
   const write = tunnel._write.bind(tunnel)
+  const push = tunnel.push.bind(tunnel)
+  const destroy = tunnel.destroy.bind(tunnel)
+  const readTheRest = (): void => {
+    tunnel.pause = () => tunnel
+    tunnel.resume()
+    while (tunnel.read() !== null);
+  }
+  // Batched writes would go around _write.
+  tunnel._writev = undefined
   tunnel._write = (chunk, encoding, done) =>
     write(chunk, encoding, err => {
-      if (!err || !tunnel.readable) done(err)
-      else tunnel.prependOnceListener('end', () => done(err))
+      if (!err || !tunnel.readable) return done(err)
+      if (runsOnBun()) readWhatHasArrived(tunnel)
+      readTheRest()
+      tunnel.prependOnceListener('end', () => done(err))
     })
+  tunnel.push = (chunk, encoding) => {
+    if (chunk === null) readTheRest()
+    return push(chunk, encoding)
+  }
+  tunnel.destroy = err => {
+    if (err) readTheRest()
+    return destroy(err)
+  }
+}
+
+/**
+ * When the rest of a write that was taken in part fails, Bun before 1.5.0
+ * closes the descriptor as soon as the callback returns, with an answer the
+ * kernel has received still in it. On macOS it has closed the socket by the time
+ * it reports the error, and the answer can be lost all the same.
+ */
+function readWhatHasArrived(tunnel: Socket): void {
+  // What a TLS socket has received is not yet in the clear. On Windows, Bun's
+  // `fd` is not a descriptor that readSync takes.
+  if (tunnel instanceof tls.TLSSocket || process.platform === 'win32') return
+  const { fd } = (tunnel as { _handle?: { fd?: number } })._handle ?? {}
+  if (fd === undefined || fd < 0) return
+  try {
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(64 << 10)
+      const size = readSync(fd, chunk)
+      if (size === 0) return
+      tunnel.push(chunk.subarray(0, size))
+    }
+  } catch {
+    // Nothing more has arrived, or the connection was reset.
+  }
 }
 
 /** Network failures, as opposed to those of TLS, which a VPN wouldn't fix. */
