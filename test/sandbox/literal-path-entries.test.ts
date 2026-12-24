@@ -1531,13 +1531,15 @@ describe.if(!isWindows)(
       )
       expect(emittedSubpaths(asAllow)).not.toContain(entry)
       expect(emittedSubpaths(asAllow)).not.toContain(join(root, 'vault', 'pub'))
+      // A deny has that reading, and names what the link leads to.
+      const denied = subpath(join(root, 'vault', 'pub'))
       const asDeny = macProfile({ denyOnly: [entry] }, undefined)
-      expect(ruleOf(asDeny, '(deny file-read*')).toContain(subpath(entry))
+      expect(ruleOf(asDeny, '(deny file-read*')).toContain(denied)
       const asWriteDeny = macProfile(undefined, {
         allowOnly: [root],
         denyWithinAllow: [entry],
       })
-      expect(ruleOf(asWriteDeny, '(deny file-write*')).toContain(subpath(entry))
+      expect(ruleOf(asWriteDeny, '(deny file-write*')).toContain(denied)
     })
 
     it('compiles an entry as before when none of it is a name on disk', () => {
