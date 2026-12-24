@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'bun:test'
+import { describe, it, expect, beforeEach, afterEach } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import {
   mkdirSync,
@@ -14,6 +14,7 @@ import {
   wrapCommandWithSandboxLinux,
   cleanupBwrapMountPoints,
 } from '../../src/sandbox/linux-sandbox-utils.js'
+import { forgetCommandWrites } from '../../src/sandbox/host-programs.js'
 import { beforeEachScanListing } from '../helpers/mandatory-scan.js'
 import { isLinux } from '../helpers/platform.js'
 import { countMounts } from '../helpers/bwrap-argv.js'
@@ -33,6 +34,8 @@ describe.if(isLinux)('Linux sandbox — mount-plan record and ordering', () => {
   const BOOTED = 'BOOTED'
 
   const created: string[] = []
+  // What another test let a command write says nothing of the links here.
+  beforeEach(forgetCommandWrites)
   afterEach(() => {
     cleanupBwrapMountPoints({ force: true })
     for (const dir of created.splice(0)) {

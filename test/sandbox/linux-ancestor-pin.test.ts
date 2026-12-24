@@ -17,6 +17,7 @@ import {
   wrapCommandWithSandboxLinux,
   cleanupBwrapMountPoints,
 } from '../../src/sandbox/linux-sandbox-utils.js'
+import { forgetCommandWrites } from '../../src/sandbox/host-programs.js'
 import { getApplySeccompBinaryPath } from '../../src/sandbox/generate-seccomp-filter.js'
 import { isLinux } from '../helpers/platform.js'
 import { bwrapCanNamespace } from '../helpers/bwrap-namespace.js'
@@ -64,6 +65,7 @@ describe.if(isLinux)('Linux sandbox — denyWrite ancestor pinning', () => {
   }
 
   beforeEach(() => {
+    forgetCommandWrites()
     BASE = realpathSync(mkdtempSync(join(tmpdir(), 'ancestor-pin-')))
     PROJECT = join(BASE, 'project')
     mkdirSync(PROJECT)

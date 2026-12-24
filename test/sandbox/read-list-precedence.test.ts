@@ -17,6 +17,7 @@ import type {
 } from '../../src/sandbox/sandbox-config.js'
 import type { FsReadRestrictionConfig } from '../../src/sandbox/sandbox-schemas.js'
 import { wrapCommandWithSandboxMacOS } from '../../src/sandbox/macos-sandbox-utils.js'
+import { forgetCommandWrites } from '../../src/sandbox/host-programs.js'
 import { isAtOrUnder } from '../../src/sandbox/sandbox-utils.js'
 import {
   countMounts,
@@ -105,6 +106,9 @@ const stdoutOf = (wrapped: string): string =>
   spawnSync(wrapped, { shell: true, encoding: 'utf8', timeout: 10000 }).stdout
 
 describe.if(!isWindows)('precedence between the read lists', () => {
+  // The links here are the user's own, unless a case says otherwise.
+  beforeEach(forgetCommandWrites)
+
   beforeAll(() => {
     for (const file of [
       TOKEN,
@@ -786,6 +790,7 @@ describe.if(!isWindows)('precedence between the read lists', () => {
               allowWithinDeny: [own],
               ownAllowWithinDeny: [own],
             }),
+            linksStay,
           ),
         ),
       ).toContain(`  (require-all (subpath "${VAULT}") ${minus(SIBLING)})\n`)

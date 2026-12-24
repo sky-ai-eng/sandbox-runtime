@@ -76,7 +76,7 @@ export function fileDenyPaths(file: string): string[] {
  * there yet put where they would be made. A path that cannot be followed is
  * given back as written.
  */
-function whereItLeads(p: string): string {
+export function whereItLeads(p: string): string {
   try {
     return realPathOf(p)
   } catch {
@@ -686,6 +686,18 @@ export function normalizeCaseForComparison(pathStr: string): string {
 }
 
 /**
+ * `p` in a form that is the same for every spelling macOS takes for one path.
+ * Its file systems tell names apart by neither letter case, by default, nor
+ * Unicode form, and what is on the data volume is also at that volume's path.
+ */
+export function macOSPathKey(p: string): string {
+  return normalizeCaseForComparison(p.normalize('NFD')).replace(
+    /^\/system\/volumes\/data(?=\/)/,
+    '',
+  )
+}
+
+/**
  * `p` is `dir` itself or lies beneath it, by path segment ('/xy' is not under
  * '/x'); root-aware, since '/' + '/' is a prefix of nothing.
  */
@@ -739,53 +751,31 @@ export function nameLocation(
   return `${parent === '/' ? '' : parent}/${path.basename(p)}`
 }
 
-/** Whether this user can put a link in the directory `dir`, or remove one. */
-function canChangeNamesIn(dir: string): boolean {
-  try {
-    fs.accessSync(dir, fs.constants.W_OK)
-    return true
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EROFS') return false
-  }
-  try {
-    // Its mode is then theirs to give back.
-    return fs.statSync(dir).uid === process.getuid?.()
-  } catch {
-    return false
-  }
-}
-
 /**
- * The first link on the way to `p`, `p` included, that a sandboxed command
- * can have put there: `isWritable` answers whether the sandbox lets a command
- * write a path. POSIX only.
+ * The way to `p` for an allowRead entry, as {@link wayTo} has it and throwing
+ * as it does; or `planted`, the first link on it that a sandboxed command can
+ * have put there, as `canReplace` judges. POSIX only.
  *
  * THREAT: with `src` in an allowed write path, a command makes it a link to
  * a read-denied directory. Followed there, `allowRead: ["src/out"]` opens
- * whatever that directory has by the name `out` to the next command.
+ * whatever that directory has by the name `out` to the next command. A command
+ * that still runs can do so between two looks at the path, so what is opened
+ * has to be where this walk came to, and not looked up again.
  */
-export function plantableLinkTo(
+export function wayOfAllowed(
   p: string,
-  isWritable: (link: string) => boolean,
-): string | undefined {
-  const turns: string[] = []
+  canReplace: (link: string) => boolean,
+): { planted: string } | (ReturnType<typeof wayTo> & { planted?: undefined }) {
+  let planted: string | undefined
   try {
-    wayTo(p, at => turns.push(at))
-  } catch {
-    // It leads nowhere. What was passed on the way is in `turns`.
+    const way = wayTo(path.resolve(p), undefined, link => {
+      if (planted === undefined && canReplace(link)) planted = link
+    })
+    if (planted === undefined) return way
+  } catch (err) {
+    if (planted === undefined) throw err
   }
-  return turns.find(at => {
-    try {
-      if (!fs.lstatSync(at).isSymbolicLink()) return false
-      const holder = realPathOf(path.dirname(at))
-      return (
-        isWritable(path.join(holder, path.basename(at))) &&
-        canChangeNamesIn(holder)
-      )
-    } catch {
-      return true
-    }
-  })
+  return { planted }
 }
 
 /** Says that an allowRead entry is not followed, and what to write instead. */

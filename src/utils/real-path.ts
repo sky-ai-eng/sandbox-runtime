@@ -58,12 +58,15 @@ export function realPathOf(p: string): string {
  * look for (EACCES), with what the kernel said of it. Whatever else stops the
  * way is thrown. POSIX only.
  *
+ * `onLink` is told of each link, before it is followed.
+ *
  * `onTurn` is told of each place where the way turns: a link, before it is
  * followed, and what a `..` leaves, which stops the way if it is a file.
  */
 export function wayTo(
   folded: string,
   onTurn?: (at: string) => void,
+  onLink?: (link: string) => void,
 ): {
   real: string
   rest: string[]
@@ -102,6 +105,7 @@ export function wayTo(
       real = next
       continue
     }
+    onLink?.(next)
     if (++links > MAX_LINKS) {
       throw Object.assign(
         new Error(

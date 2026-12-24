@@ -27,8 +27,8 @@ import {
   containsGlobChars,
   isAtOrUnder,
   isStrictlyUnder as isPathStrictlyUnder,
-  nameLocation,
-  plantableLinkTo,
+  macOSPathKey,
+  wayOfAllowed,
   warnOfPlantableLink,
   getDangerousFiles,
   getDangerousDirectories,
@@ -45,7 +45,7 @@ import {
   GlobTokenKind,
   parseGlob,
 } from './glob-pattern.js'
-import { noteCommandWrites } from './host-programs.js'
+import { linkJudge, noteCommandWrites } from './host-programs.js'
 import { shouldIgnoreViolation } from './sandbox-violation-store.js'
 import { literalReadings, type PathListKind } from './path-entries.js'
 
@@ -465,8 +465,18 @@ interface Way {
  * Follows `p` as the kernel does. Throws where that cannot be done; what is
  * known by then of the turns is in `turns`.
  */
-function follow(p: string, turns: string[] = []): Way {
-  const { real, rest, notThere } = wayTo(path.resolve(p), at => turns.push(at))
+function follow(p: string, turns: string[]): Way {
+  return endOf(
+    wayTo(path.resolve(p), at => turns.push(at)),
+    turns,
+  )
+}
+
+/** Where a way ends that {@link wayTo} has walked, with the turns it took. */
+function endOf(
+  { real, rest, notThere }: ReturnType<typeof wayTo>,
+  turns: string[],
+): Way {
   let to = real || '/'
   try {
     // In the letter case it has on disk.
@@ -577,30 +587,31 @@ function shutDirectory({ shut }: Way, denied: string): PathEntry[] {
  * the links on the way resolved. It is a name, so its last component stays as
  * written. Of a pattern, the directory it starts from is what is resolved.
  * As written alone, it opens nothing that a link on the way leads to: so
- * where a command can have put that link there ({@link plantableLinkTo}).
+ * where `canReplace` says that a command can have put that link there.
  */
 function allowInBothSpellings(
   entry: PathEntry,
-  isWritable: (p: string) => boolean,
+  canReplace: (link: string) => boolean,
 ): PathEntry[] {
-  const resolved = (p: string): string => {
-    try {
-      const { to, shut } = follow(p)
-      return shut === undefined ? to : p
-    } catch {
-      return p
-    }
-  }
   const base = entryBaseDir(entry)
-  const link = plantableLinkTo(
-    entry.glob ? base : path.dirname(base),
-    isWritable,
-  )
-  if (link !== undefined) {
-    warnOfPlantableLink(entry.path, link)
+  const from = path.resolve(base)
+  let to: string
+  try {
+    const way = wayOfAllowed(entry.glob ? from : path.dirname(from), canReplace)
+    if (way.planted !== undefined) {
+      warnOfPlantableLink(entry.path, way.planted)
+      return [entry]
+    }
+    const end = endOf(way, [])
+    if (end.shut !== undefined) return [entry]
+    // `end` comes of a second look. It gives the letter case on disk, and must
+    // not lead through a link that was put there since.
+    const walked = path.join('/', way.real, ...way.rest)
+    to = macOSPathKey(end.to) === macOSPathKey(walked) ? end.to : walked
+  } catch {
     return [entry]
   }
-  const to = entry.glob ? resolved(base) : nameLocation(base, resolved)
+  if (!entry.glob) to = path.join(to, path.basename(from))
   return to === base || to === '/' || isAtOrUnder(to, '/dev')
     ? [entry]
     : [entry, startingFrom(to, entry)]
@@ -648,22 +659,17 @@ function resolveReadConfig(
    */
   libraryDenies: readonly PathEntry[],
   turns: Set<string>,
-  writesAreRestricted: boolean,
+  writeConfig: FsWriteRestrictionConfig | undefined,
 ): ResolvedReadConfig {
   const credentialDenies = [
     ...callerEntries('deny', config.credentialDenyOnly, undefined),
     ...libraryDenies,
   ].flatMap(entry => followDeny(entry, turns))
-  const isWritable = (p: string): boolean =>
-    !writesAreRestricted ||
-    writeRoots.some(root =>
-      root.glob
-        ? new RegExp(globRegex(root), 'i').test(p)
-        : isAtOrUnder(p, root.path),
-    )
-  // The library's own files are where it put them.
-  const ownAllows = (config.ownAllowWithinDeny ?? []).map(toLiteralPathEntry)
-  const ownPaths = new Set(ownAllows.map(entry => entry.path))
+  const canReplace = linkJudge(writeConfig)
+  const own = config.ownAllowWithinDeny ?? []
+  const ownAllows = own
+    .map(toLiteralPathEntry)
+    .flatMap(entry => allowInBothSpellings(entry, canReplace))
   return {
     denies: [
       ...callerEntries(
@@ -674,22 +680,18 @@ function resolveReadConfig(
       ...credentialDenies,
     ],
     credentialDenies: new Set(credentialDenies),
-    ownAllows: ownAllows.flatMap(entry =>
-      allowInBothSpellings(entry, () => false),
-    ),
+    ownAllows,
     // Non-glob spellings arrive slash-free from normalizePathForSandbox —
     // the nested-deny re-emit matches by `path + '/'` prefix, which a
     // preserved trailing slash would defeat ('<dir>//').
-    allows: callerEntries(
-      'allow',
-      config.allowWithinDeny,
-      config.literalAllowWithinDeny,
-    ).flatMap(entry =>
-      allowInBothSpellings(
-        entry,
-        ownPaths.has(entry.path) ? () => false : isWritable,
-      ),
-    ),
+    allows: [
+      ...callerEntries(
+        'allow',
+        config.allowWithinDeny?.filter(p => !own.includes(p)),
+        config.literalAllowWithinDeny,
+      ).flatMap(entry => allowInBothSpellings(entry, canReplace)),
+      ...ownAllows,
+    ],
     writeRoots: [...writeRoots],
   }
 }
@@ -2161,7 +2163,7 @@ function generateSandboxProfile({
           writeRoots,
           libraryDenyEntries,
           turns,
-          writeConfig !== undefined,
+          writeConfig,
         )
       : undefined
   profile.push('; File read')

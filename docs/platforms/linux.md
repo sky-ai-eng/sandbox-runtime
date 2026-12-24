@@ -65,7 +65,7 @@ The static `apply-seccomp` binaries cover x64 and arm64. On other architectures,
 ## Read rules and symbolic links
 
 - An entry is matched by its own name, so a link placed at an allowed path does not reopen a denied one. Nor does a link placed above it, inside an allowed write path. See [`allowRead` through links](../users/filesystem.md#allowread-through-links-linux-and-macos).
-- When an `allowRead` entry is a symlink and a `denyRead` entry or credential mask covers its target, the deny wins and the name is absent inside the sandbox.
+- When an `allowRead` entry is a symlink and its target is covered by a credential mask, or by a `denyRead` entry other than the one that covers the link, the deny wins and the name is absent inside the sandbox.
 - A `denyRead` entry naming a file is lifted only by an `allowRead` entry naming that same file. An `allowRead` entry that is a symlink to the file does not cancel the deny.
 - A `denyRead` entry that cannot be inspected (a parent made unsearchable, or a dead network mount) hides the nearest directory above it that can be inspected. That hides more than you wrote, including carve-outs inside it. If only `/` is left, the entry mounts nothing and the deny is not enforced. The wrap logs the entry and the reason under `SRT_DEBUG`.
 
