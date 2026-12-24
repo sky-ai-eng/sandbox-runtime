@@ -1,0 +1,10 @@
+# Links the C runtime into srt-win.exe. Without this it imports
+# VCRUNTIME140.dll, which comes with the VC++ Redistributable, not with
+# Windows. Where that is missing, srt-win.exe exits with 0xC0000135 before it
+# can print anything. cargo looks for this file from the working directory
+# upwards, and a RUSTFLAGS environment variable replaces these flags.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
