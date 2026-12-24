@@ -397,6 +397,16 @@ describe('resolved-address-guard: permits', () => {
     expect(g.permits('git.example.com', '10.9.1.1', 443)).toBe(false)
   })
 
+  it('an address in deniedDomains is refused however the entry spells it', () => {
+    const g = createResolvedAddressGuard({
+      localAddresses,
+      deniedDomains: ['10.5', '0xc0.0.2.7:22'],
+    })
+    expect(g.permits('git.example.com', '10.0.0.5', 443)).toBe(false)
+    expect(g.permits('git.example.com', '192.0.2.7', 22)).toBe(false)
+    expect(g.permits('git.example.com', '192.0.2.7', 443)).toBe(true)
+  })
+
   it('throws on a malformed entry (schema validates first)', () => {
     expect(() =>
       createResolvedAddressGuard({ deniedResolvedAddresses: ['nope/8'] }),

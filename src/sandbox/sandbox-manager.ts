@@ -156,6 +156,7 @@ import {
 } from './parent-proxy.js'
 import {
   ALLOWED_DOMAIN_ENTRY_MESSAGE,
+  assertDeniedDomainsMatch,
   isValidAllowedDomainEntry,
   matchesDomainPattern,
   matchesDomainPatternWithPort,
@@ -876,7 +877,10 @@ async function filterNetworkRequest(
   logForDebugging(`No matching rule, asking user: ${host}:${port}`)
   try {
     // Held as unknown: a JavaScript caller is not bound by the declared type.
-    const answer: unknown = await sandboxAskCallback({ host, port })
+    const answer: unknown = await sandboxAskCallback({
+      host: canonicalHost,
+      port,
+    })
     // Only `true` allows: an object is how a callback denies with a reason,
     // and a truthiness test here would read every such denial as an allow.
     if (answer === true) {
@@ -1272,6 +1276,8 @@ async function initializeSteps(
       throw new Error('initialize() was cancelled by reset()')
     }
   }
+
+  assertDeniedDomainsMatch(runtimeConfig.network.deniedDomains)
 
   // Store config for use by other functions
   config = runtimeConfig
@@ -3651,8 +3657,9 @@ function updateConfig(newConfig: SandboxRuntimeConfig): void {
   if (getPlatform() === 'macos') {
     warnMachNamesWithoutLookup(newConfig.network, config?.network)
   }
-  // Built before anything is swapped, so a malformed range leaves the
-  // previous config fully in effect.
+  // Checked and built before anything is swapped, so a malformed entry or
+  // range leaves the previous config fully in effect.
+  assertDeniedDomainsMatch(newConfig.network.deniedDomains)
   const nextGuard = createResolvedAddressGuard(newConfig.network)
   // Deep clone the config to avoid mutations. structuredClone cannot clone
   // functions, so pull filterRequest out, clone the rest, and put it back —

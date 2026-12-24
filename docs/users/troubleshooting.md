@@ -35,7 +35,7 @@ strace -f -e trace=network srt <your-command> 2>&1 | grep EPERM
 Run Jest with `--no-watchman`:
 
 ```bash
-srt "jest --no-watchman"
+srt jest --no-watchman
 ```
 
 Watchman accesses files outside the sandbox boundaries, which will trigger permission errors. Disabling it allows Jest to run with the built-in file watcher instead.
@@ -50,4 +50,5 @@ Watchman accesses files outside the sandbox boundaries, which will trigger permi
 - **macOS:** tools that inspect processes outside the sandbox, such as `lsof -i` and psutil's `cmdline()`. They see only the sandbox's own processes. See [Processes](../platforms/macos.md#processes).
 - **macOS:** a prompt that reads `/dev/tty`, such as `ssh`'s password prompt, in a pipeline or with input or output redirected. It fails with `Device not configured`, because the command has a terminal of its own only when its input and output are both one. See [Session and terminal](../platforms/macos.md#session-and-terminal).
 - **Windows:** tools built on the operating system's TLS stack, such as `System32\curl.exe`, PowerShell's web cmdlets, and `dotnet restore`. See [Windows security model](../platforms/windows/security-model.md#the-child-token-and-kept-write-grants).
+- **git** with a credential helper given on its command line, such as `git -c credential.helper=osxkeychain`. git hands that helper the proxy's credential to store, and may print `fatal: failed to store`. A helper from a git config file is given it only when a tool, such as pre-commit, removes `GIT_CONFIG_PARAMETERS` before it runs git.
 - **JVM tools** that fail to start with a `JAVA_TOOL_OPTIONS` error. See [JVM tools](network.md#jvm-tools-macos-and-linux).
