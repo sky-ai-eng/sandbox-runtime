@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { type ChildProcess, spawn } from 'node:child_process'
 import { join } from 'node:path'
 
@@ -99,14 +99,74 @@ describe.if(isMacOS)('network.allowMachRegister', () => {
   }, 20_000)
 
   // initialize() does not validate, so `*` gets here from a program that
-  // builds its own configuration. The name is one macOS does not use.
+  // builds its own configuration. The names are ones macOS does not use.
   it('refuses the names of macOS, whatever is listed', async () => {
-    await initialize({ allowMachRegister: ['*', 'com.apple.*'] })
+    await initialize({ allowMachRegister: ['*', 'com.apple.*', 'org.h5l.*'] })
     expect((await inSandbox('register', `${PREFIX}any`)).result).toBe(0)
-    expect((await inSandbox('register', `com.apple.${PREFIX}any`)).result).toBe(
-      NOT_PRIVILEGED,
-    )
+    for (const reserved of ['com.apple.', 'org.h5l.']) {
+      expect(
+        (await inSandbox('register', `${reserved}${PREFIX}any`)).result,
+      ).toBe(NOT_PRIVILEGED)
+    }
   }, 20_000)
+})
+
+describe.if(isMacOS)('names a command may register but not look up', () => {
+  const REGISTER = ['com.example.a.*', 'com.example.b']
+
+  /** What is warned about while `run` runs. */
+  async function warnings(run: () => void | Promise<void>): Promise<string[]> {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await run()
+      return warn.mock.calls
+        .map(call => String(call[0]))
+        .filter(line => line.startsWith('[sandbox-runtime]'))
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  const withLookup = (allowMachLookup?: string[]) => ({
+    network: {
+      allowedDomains: [],
+      deniedDomains: [],
+      allowMachRegister: REGISTER,
+      allowMachLookup,
+    },
+    filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+  })
+
+  afterEach(() => SandboxManager.reset())
+
+  it.each([
+    [undefined, REGISTER],
+    [['com.example.a.*'], ['com.example.b']],
+    [['com.example.a.one', 'com.example.b.*'], REGISTER],
+    [REGISTER, []],
+    [['com.example.*'], []],
+    [['*'], []],
+  ])('with lookup %j, warns about %j', async (lookup, expected) => {
+    const lines = await warnings(() =>
+      SandboxManager.initialize(withLookup(lookup)),
+    )
+    expect(lines).toHaveLength(expected.length > 0 ? 1 : 0)
+    for (const name of REGISTER) {
+      expect(lines.join().includes(`"${name}"`)).toBe(expected.includes(name))
+    }
+  })
+
+  it('warns again on an update only about names it adds', async () => {
+    await warnings(() =>
+      SandboxManager.initialize(withLookup(['com.example.b'])),
+    )
+    const update = (lookup?: string[]) =>
+      warnings(() => SandboxManager.updateConfig(withLookup(lookup)))
+    expect(await update(['com.example.b'])).toEqual([])
+    const [line] = await update()
+    expect(line).toContain('"com.example.b"')
+    expect(line).not.toContain('"com.example.a.*"')
+  })
 })
 
 describe.if(isMacOS)('the sysctls a macOS command can read', () => {

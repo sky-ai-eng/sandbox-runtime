@@ -70,7 +70,7 @@ const annotated = SandboxManager.annotateStderrWithSandboxFailures(
 
 The store keeps the most recent 100 violations across all commands, so read a command's violations before running others that may fill it. On macOS, when one process repeats the same denied operation, the system logs the first denial and then a single entry for the repeats, so the same line can appear twice.
 
-On macOS the store leaves out a few denials that ordinary programs cause many times over and run on without: reads of `kern.iossupportversion`, of a volume's free space (`system-info vfs.disk-space`), and of network interfaces' hardware addresses (`system-info net.link.addr`), lookups of `com.apple.diagnosticd` and `com.apple.analyticsd`, and any denial that names `mDNSResponder`. The [system log](troubleshooting.md#macos) has them.
+On macOS the store leaves out a few denials that ordinary programs cause many times over and run on without: reads of `kern.iossupportversion`, of a volume's free space (`system-info vfs.disk-space`), and of network interfaces' hardware addresses (`system-info net.link.addr`), and access to `com.apple.diagnosticd`, `com.apple.analyticsd`, and `mDNSResponder`. The [system log](troubleshooting.md#macos) has them.
 
 ## The ask callback
 

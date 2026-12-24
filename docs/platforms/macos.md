@@ -80,7 +80,7 @@ The processes of a Chromium browser find each other through a Mach service that 
 bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer.62041: Permission denied (1100)
 ```
 
-Allow the name in both lists:
+Allow the name in both lists. With only `allowMachRegister`, the browser starts and then hangs, and `srt` prints a warning.
 
 ```json
 {
@@ -110,23 +110,28 @@ The browser also has to be started with these options:
     process.env.HTTPS_PROXY,
   )
   const browser = await chromium.launch({
-    proxy: { server: `${protocol}//${host}`, username, password },
+    proxy: {
+      server: `${protocol}//${host}`,
+      username: decodeURIComponent(username),
+      password: decodeURIComponent(password),
+      bypass: 'localhost,127.0.0.1',
+    },
   })
   ```
 
-  For Puppeteer, pass `--proxy-server=${protocol}//${host}` in `args`, and call `page.authenticate({ username, password })`.
+  For Puppeteer, pass `--proxy-server=${protocol}//${host}` in `args`, and call `page.authenticate()` with the same decoded `username` and `password`. Without the decoding the proxy still accepts the login, but does not know which command a connection belongs to, so its violations are not reported for the command.
 
 - **`pipe: true`, for Puppeteer.** By default Puppeteer connects to the browser on a `localhost` port, which needs `network.allowLocalBinding`.
 
 Two more things a browser test may need:
 
-- **A local server.** A test that starts a server and opens it on `localhost`, such as one with Playwright's `webServer`, needs `network.allowLocalBinding`.
+- **A local server.** A test that starts a server and opens it on `localhost`, such as one with Playwright's `webServer`, needs `network.allowLocalBinding`. With the `proxy` option it also needs the `bypass` above: Playwright otherwise sends `localhost` to the proxy, which answers 403.
 - **The temporary folder.** `srt` sets `TMPDIR` to `/tmp/claude` and does not create it. If a script that launches the browser fails with `ENOENT` and `mkdtemp '/tmp/claude/`, run `mkdir -p "$TMPDIR"` first.
 
 Playwright can also start the full Chrome for Testing, with `channel: 'chromium'`. It needs more:
 
 - The names `com.google.chrome.for.testing.MachPortRendezvousServer.*` in both lists.
-- `"allowUnixSockets": ["/tmp/claude"]`, and `MAC_CHROMIUM_TMPDIR=/tmp/claude` in the command's environment.
+- `"allowUnixSockets": ["/private/tmp/claude"]`, and `MAC_CHROMIUM_TMPDIR=/tmp/claude` in the command's environment. Spelled `/tmp/claude`, the setting has no effect if the folder does not exist when the command starts.
 - `--disable-gpu` in `args`. Without it a screenshot fails with `Unable to capture screenshot`.
 
 Puppeteer's `headless: true` starts the full Chrome too, and does not work in the sandbox: Chrome exits at startup even with these settings. Use `headless: 'shell'`.

@@ -120,13 +120,18 @@ const machServiceNameSchema = z.string().refine(
   },
 )
 
-/** What the names of macOS's own Mach services start with. */
-export const APPLE_MACH_NAME_PREFIX = 'com.apple.'
+/**
+ * What the names of macOS's own Mach services start with; `org.h5l.` is its
+ * Kerberos. Of the 4142 names its launchd jobs declare on macOS 27.0, one has
+ * neither prefix: `mul-xpc (Apple)_OpenStep`, a spelling service.
+ */
+export const APPLE_MACH_NAME_PREFIXES = ['com.apple.', 'org.h5l.']
 
 function coversAppleMachNames(entry: string): boolean {
-  if (entry.startsWith(APPLE_MACH_NAME_PREFIX)) return true
-  return (
-    entry.endsWith('*') && APPLE_MACH_NAME_PREFIX.startsWith(entry.slice(0, -1))
+  return APPLE_MACH_NAME_PREFIXES.some(
+    prefix =>
+      entry.startsWith(prefix) ||
+      (entry.endsWith('*') && prefix.startsWith(entry.slice(0, -1))),
   )
 }
 
@@ -784,7 +789,7 @@ export const NetworkConfigSchema = z.strictObject({
         .refine(name => name !== '', { message: 'Name cannot be empty' })
         .refine(name => !coversAppleMachNames(name), {
           message:
-            `Names under "${APPLE_MACH_NAME_PREFIX}" belong to macOS and cannot be registered, ` +
+            `Names under ${APPLE_MACH_NAME_PREFIXES.map(p => `"${p}"`).join(' and ')} belong to macOS and cannot be registered, ` +
             'by name or by a wildcard that covers them (e.g., "com.*" or "*").',
         }),
     )
@@ -794,7 +799,7 @@ export const NetworkConfigSchema = z.strictObject({
         'find them and send them messages. Supports trailing-wildcard prefix matching. Does not allow looking a name up: ' +
         'a program whose processes find each other by name, such as Chromium, needs the name in allowMachLookup too. ' +
         'A command can take a listed name before the program outside the sandbox that uses it, so list the narrowest ' +
-        'prefix that works (e.g., "org.chromium.Chromium.MachPortRendezvousServer.*"). Names under "com.apple." are rejected.',
+        'prefix that works (e.g., "org.chromium.Chromium.MachPortRendezvousServer.*"). Names under "com.apple." and "org.h5l." are rejected.',
     ),
   httpProxyPort: z
     .number()

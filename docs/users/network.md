@@ -140,9 +140,9 @@ Unix sockets are blocked by default. On Linux, blocking uses seccomp (x64 and ar
 
 macOS programs reach each other's services by name. By default a command can look up only the few services of macOS that common tools need, and can register no name. An entry is a name, or a prefix that ends in `*`, such as `com.example.*`. Linux and Windows ignore both settings.
 
-Neither setting includes the other. A program whose processes find each other by name, such as [Chromium](../platforms/macos.md#chromium-playwright-and-puppeteer), needs the name in both.
+Neither setting includes the other. A program whose processes find each other by name, such as [Chromium](../platforms/macos.md#chromium-playwright-and-puppeteer), needs the name in both. `srt` prints a warning when a name in `allowMachRegister` is not covered by `allowMachLookup`.
 
-`allowMachRegister` refuses the names of macOS's own services. An entry that starts with `com.apple.`, or a wildcard that covers such names, such as `com.*` or `*`, fails validation. For what a listed name gives a command, see [Limitations](../security/limitations.md#mach-services-macos).
+`allowMachRegister` refuses names under `com.apple.` and `org.h5l.`, the prefixes of macOS's own services. An entry that starts with one, or a wildcard that covers one, such as `com.*` or `*`, fails validation. For what a listed name gives a command, see [Limitations](../security/limitations.md#mach-services-macos).
 
 ## git over SSH (macOS and Linux)
 

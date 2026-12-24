@@ -220,6 +220,26 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
     ).toEqual([])
   }, 20_000)
 
+  it('records a denied write to a file named like such a read', async () => {
+    const names = [
+      'system-info vfs.disk-space',
+      'a(1) deny(1) system-info net.link.addr',
+      'mDNSResponder',
+      'sysctl-read kern.iossupportversion',
+    ]
+    await runDenied(
+      'named',
+      names.map(name => `: > '${outside}/${name}'`).join('; '),
+    )
+    await until(
+      () =>
+        names.every(name =>
+          violationsOf('named').some(l => l.endsWith(`${outside}/${name}`)),
+        ),
+      'every denied write in the store',
+    )
+  }, 20_000)
+
   it('runs the log of macOS, not one that is first on PATH', async () => {
     const planted = join(outside, 'planted')
     const ran = join(outside, 'planted-log-ran')

@@ -49,7 +49,7 @@ import type {
   FsWriteRestrictionConfig,
 } from './sandbox-schemas.js'
 import {
-  APPLE_MACH_NAME_PREFIX,
+  APPLE_MACH_NAME_PREFIXES,
   type IgnoreViolationsConfig,
 } from './sandbox-config.js'
 
@@ -1505,6 +1505,50 @@ function machNameFilter(name: string): string {
     : `(global-name ${escapePath(name)})`
 }
 
+type MachNames = Pick<
+  MacOSSandboxParams,
+  'allowMachLookup' | 'allowMachRegister'
+>
+
+/** The names a command may register and that no lookup entry covers. */
+function machNamesWithoutLookup({
+  allowMachLookup = [],
+  allowMachRegister = [],
+}: MachNames): string[] {
+  return allowMachRegister.filter(name => {
+    const text = name.endsWith('*') ? name.slice(0, -1) : name
+    return !allowMachLookup.some(
+      entry =>
+        entry === name ||
+        (entry.endsWith('*') && text.startsWith(entry.slice(0, -1))),
+    )
+  })
+}
+
+/**
+ * Warns about names a command may register but not look up. That is a valid
+ * configuration, for a service that only programs outside the sandbox use,
+ * but Chromium under it starts child processes without end and never answers.
+ * With `previous`, warns only about names it did not already have.
+ */
+export function warnMachNamesWithoutLookup(
+  network: MachNames,
+  previous: MachNames = {},
+): void {
+  const known = new Set(machNamesWithoutLookup(previous))
+  const names = machNamesWithoutLookup(network).filter(n => !known.has(n))
+  if (names.length === 0) return
+  const msg =
+    `[sandbox-runtime] WARNING: network.allowMachRegister lists ` +
+    `${names.map(n => `"${n}"`).join(', ')}, which no entry of ` +
+    `network.allowMachLookup covers. Commands can register such a name but ` +
+    `not look it up, and a program whose processes find each other by name, ` +
+    `such as Chromium, hangs. If the command needs that, list the name in ` +
+    `network.allowMachLookup too.`
+  console.warn(msg)
+  logForDebugging(msg, { level: 'warn' })
+}
+
 /**
  * Generate complete sandbox profile
  */
@@ -1641,7 +1685,10 @@ function generateSandboxProfile({
           // com.apple.SecurityServer, although the system has a service of
           // that name. The configuration schema refuses these names, but
           // initialize() does not run it.
-          `(deny mach-register (global-name-prefix ${escapePath(APPLE_MACH_NAME_PREFIX)}) (with message "${logTag}"))`,
+          ...APPLE_MACH_NAME_PREFIXES.map(
+            prefix =>
+              `(deny mach-register (global-name-prefix ${escapePath(prefix)}) (with message "${logTag}"))`,
+          ),
         ]
       : []),
     '',
@@ -2188,6 +2235,33 @@ export function wrapCommandWithSandboxMacOS(
 }
 
 /**
+ * Whether a denial is one that ordinary programs cause many times over and run
+ * on without. Recorded, they would push every other violation out of the
+ * store: each process that starts is refused kern.iossupportversion, and one
+ * start of headless Chromium recorded 122 reads of a volume's free space and
+ * of network hardware addresses among its 160 violations (measured on macOS
+ * 27.0).
+ *
+ * THREAT: the patterns match the operation and its whole target, taken from
+ * after the first `deny(N)`. A command chooses the paths it is denied, and
+ * could otherwise keep a denied write out of the store by putting one of these
+ * texts in the file's name.
+ */
+function isRepeatedDenial(details: string): boolean {
+  const verdict = /\(\d+\) deny\(\d+\) /.exec(details)
+  if (!verdict) return false
+  const operation = details.slice(verdict.index + verdict[0].length)
+  return REPEATED_DENIALS.some(pattern => pattern.test(operation))
+}
+
+const REPEATED_DENIALS = [
+  /^sysctl-read kern\.iossupportversion$/,
+  /^system-info (vfs\.disk-space|net\.link\.addr)$/,
+  /^mach-lookup com\.apple\.(diagnosticd|analyticsd|mDNSResponder)[\w.]*$/,
+  /^network-outbound \/private\/var\/run\/mDNSResponder$/,
+]
+
+/**
  * Start monitoring macOS system logs for sandbox violations
  * Look for sandbox-related kernel deny events ending in {logTag}
  */
@@ -2225,20 +2299,7 @@ export function startMacOSSandboxLogMonitor(
       }
     }
 
-    // Always filter out noisey violations. Every process that starts is refused
-    // kern.iossupportversion (measured on macOS 27.0) and runs on without it:
-    // recorded, a command that starts a hundred would fill the store with them.
-    // The two system-info reads, of a volume's free space and of the hardware
-    // addresses of network interfaces, are refused over and over in the same
-    // way: 122 of the 160 violations one start of headless Chromium recorded.
-    if (
-      details.includes('sysctl-read kern.iossupportversion') ||
-      details.includes('system-info vfs.disk-space') ||
-      details.includes('system-info net.link.addr') ||
-      details.includes('mDNSResponder') ||
-      details.includes('mach-lookup com.apple.diagnosticd') ||
-      details.includes('mach-lookup com.apple.analyticsd')
-    ) {
+    if (isRepeatedDenial(details)) {
       return
     }
 

@@ -409,6 +409,9 @@ describe('Config Validation', () => {
     ['com.apple*', 'belong to macOS'],
     ['com.*', 'belong to macOS'],
     ['c*', 'belong to macOS'],
+    ['org.h5l.kcm', 'belong to macOS'],
+    ['org.h5l.*', 'belong to macOS'],
+    ['org.*', 'belong to macOS'],
     ['*', 'belong to macOS'],
   ])('should reject allowMachRegister entry: "%s"', (entry, reason) => {
     const result = parseMachRegister(entry)

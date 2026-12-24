@@ -66,6 +66,7 @@ import {
 } from './linux-sandbox-utils.js'
 import { expandReadDenyGlobLinuxSteps } from './read-deny-glob.js'
 import {
+  warnMachNamesWithoutLookup,
   wrapCommandWithSandboxMacOS,
   startMacOSSandboxLogMonitor,
 } from './macos-sandbox-utils.js'
@@ -1275,6 +1276,9 @@ async function initializeSteps(
   // Store config for use by other functions
   config = runtimeConfig
   configInstalls++
+  if (getPlatform() === 'macos') {
+    warnMachNamesWithoutLookup(runtimeConfig.network)
+  }
 
   // Resolve parent/upstream proxy from config or HTTP_PROXY env before we
   // start our own listeners (which will later shadow those vars in the child).
@@ -3643,6 +3647,9 @@ function updateConfig(newConfig: SandboxRuntimeConfig): void {
         ` Commands are refused until then.`,
       { level: 'warn' },
     )
+  }
+  if (getPlatform() === 'macos') {
+    warnMachNamesWithoutLookup(newConfig.network, config?.network)
   }
   // Built before anything is swapped, so a malformed range leaves the
   // previous config fully in effect.
