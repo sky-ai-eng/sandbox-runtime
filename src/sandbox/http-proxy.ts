@@ -43,6 +43,7 @@ const ALLOWLIST_DENY = [
 import {
   peekForClientHello,
   relayTunnel,
+  TUNNEL_TIMEOUTS,
   terminateAndForward,
   type TunnelTimeouts,
 } from './tls-terminate-proxy.js'
@@ -989,7 +990,9 @@ export function createHttpProxyServer(options: HttpProxyServerOptions): Server {
       // (Node delivers these as the `head` buffer, not via the socket stream),
       // plus anything the ClientHello sniff consumed when mitmCA is on.
       if (head.length) upstream.write(head)
-      relayTunnel(socket, upstream, openUpstreams)
+      // The longer wait is for a client that connects here itself: the front
+      // end closes its side of the others after its own.
+      relayTunnel(socket, upstream, openUpstreams, TUNNEL_TIMEOUTS.stalledMs)
       upstream.on('error', err => {
         logForDebugging(`CONNECT tunnel failed: ${describeError(err)}`, {
           level: 'error',

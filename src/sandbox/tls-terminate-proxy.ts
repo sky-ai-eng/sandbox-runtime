@@ -304,6 +304,9 @@ export const TUNNEL_TIMEOUTS: TunnelTimeouts = {
   stalledMs: 300_000,
 }
 
+/** How long an opaque tunnel stays silent once its client has ended its side. */
+export const HALF_CLOSED = { silentMs: 10_000 }
+
 /** A tunnel with something under way is looked at this many times in a timeout. */
 const LOOKS = 5
 
@@ -895,12 +898,15 @@ export function closeAfterFlush(
  * A client that has ended may be waiting for the answer, or may be gone: the
  * two look the same until something is sent to it. So its end is passed on to
  * the upstream, and the tunnel stays open until nothing has moved for
- * `stalledMs`.
+ * `silentMs`, or for `stalledMs` while something is queued. The first is short
+ * because what a client leaves behind waits for it: the ProxyCommand of an ssh
+ * that was killed, and on Linux a relay process.
  */
 export function relayTunnel(
   client: Duplex,
   upstream: Socket,
   open: Set<Socket>,
+  silentMs = HALF_CLOSED.silentMs,
 ): void {
   open.add(upstream)
   readBeforeClosing(upstream)
@@ -916,16 +922,19 @@ export function relayTunnel(
     // Not the socket's own setTimeout(): under Bun before 1.5.0 it does not
     // fire while a write is waiting.
     let queued = upstream.writableLength + client.writableLength
+    let moved = false
     let still = 0
-    upstream.on('data', () => (still = 0))
-    const stalled = setInterval(() => {
+    upstream.on('data', () => (moved = true))
+    const silent = setInterval(() => {
       const before = queued
       queued = upstream.writableLength + client.writableLength
-      still = queued === before ? still + 1 : 0
-      if (still >= LOOKS) upstream.destroy()
-    }, TUNNEL_TIMEOUTS.stalledMs / LOOKS)
-    stalled.unref?.()
-    upstream.once('close', () => clearInterval(stalled))
+      still = moved || queued !== before ? 0 : still + silentMs / LOOKS
+      moved = false
+      if (still >= (queued > 0 ? TUNNEL_TIMEOUTS.stalledMs : silentMs))
+        upstream.destroy()
+    }, silentMs / LOOKS)
+    silent.unref?.()
+    upstream.once('close', () => clearInterval(silent))
   })
   upstream.on('error', () => upstream.destroy())
   // After the pipes: closing, they pause what closeAfterFlush reads on.

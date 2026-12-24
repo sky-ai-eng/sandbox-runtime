@@ -55,7 +55,7 @@ import {
 } from './host-programs.js'
 import { makeSocketDir, removeSocketDir } from './socket-dirs.js'
 import type { SeccompConfig } from './sandbox-config.js'
-import { TUNNEL_TIMEOUTS } from './tls-terminate-proxy.js'
+import { HALF_CLOSED } from './tls-terminate-proxy.js'
 
 export interface LinuxNetworkBridgeContext {
   /** Holds the sockets, and nothing else. */
@@ -1563,7 +1563,7 @@ export async function initializeLinuxNetworkBridge(
  * the other. socat's own 0.5 s would lose the answer to a client that ends its
  * side and waits. As long as the proxies wait (see relayTunnel).
  */
-const SOCAT_WAIT = `-t${TUNNEL_TIMEOUTS.stalledMs / 1000}`
+const SOCAT_WAIT = `-t${HALF_CLOSED.silentMs / 1000}`
 
 async function startBridges(
   httpProxyPort: number,
