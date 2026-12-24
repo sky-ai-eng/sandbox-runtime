@@ -71,6 +71,7 @@ import {
   asParentTunnelError,
   type ParentTunnel,
   ParentTunnelAgent,
+  readBeforeClosing,
 } from './parent-tunnel.js'
 import { sha256Hex } from './aws-sigv4.js'
 import type { PlanSigv4 } from './credential-aws-pairs.js'
@@ -881,6 +882,40 @@ export function closeAfterFlush(
   if (finished) onFinish()
   else socket.once('finish', onFinish)
   socket.end()
+}
+
+/**
+ * Carry an opaque tunnel until one side closes, and then close the other.
+ * What was read from an upstream that has closed, or failed, still goes out to
+ * the client, and what was read from a client that has ended still goes out to
+ * the upstream. A client that fails takes the upstream with it. `open` holds
+ * the upstream until it closes, which can be after the client has, for the
+ * proxy to destroy when it closes itself.
+ */
+export function relayTunnel(
+  client: Duplex,
+  upstream: Socket,
+  open: Set<Socket>,
+): void {
+  open.add(upstream)
+  readBeforeClosing(upstream)
+  upstream.pipe(client, { end: false })
+  // Later, so that an error held until now comes first and can be answered.
+  upstream.once('end', () => setImmediate(() => client.end()))
+  client.pipe(upstream)
+  upstream.on('error', () => upstream.destroy())
+  // After the pipes: closing, they pause what closeAfterFlush reads on.
+  upstream.once('close', () => {
+    open.delete(upstream)
+    closeAfterFlush(client, () => {})
+  })
+  client.once('close', () => {
+    if (client.readableEnded && upstream.writableLength > 0) {
+      // On Node, a write that is still waiting holds the process open anyway.
+      upstream.unref()
+      closeAfterFlush(upstream, () => {})
+    } else upstream.destroy()
+  })
 }
 
 /**
