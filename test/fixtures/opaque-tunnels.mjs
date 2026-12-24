@@ -178,10 +178,12 @@ const scenarios = {
     await fill(client, () => proxy.upstream.writableLength > 0)
     client.end()
     await until('the end', () => proxy.client.readableEnded)
+    let closed = false
     if (ROUTE === 'http') {
       proxy.client.destroy()
-      front.close()
-    } else void { socks, mux }[ROUTE].close()
+      front.close(() => (closed = true))
+    } else ({ socks, mux })[ROUTE].close().then(() => (closed = true))
+    await until('the proxy closed', () => closed)
     return allClosed(proxy.client, proxy.upstream)
   },
 }

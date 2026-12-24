@@ -536,8 +536,14 @@ export function createHttpProxyServer(options: HttpProxyServerOptions): Server {
     }
   }
 
+  // A tunnel whose upstream takes nothing would keep close() waiting, and one
+  // still flushing an upload would outlive it.
   const openUpstreams = new Set<Socket>()
-  server.once('close', () => openUpstreams.forEach(u => u.destroy()))
+  const close = server.close.bind(server)
+  server.close = done => {
+    openUpstreams.forEach(u => u.destroy())
+    return close(done)
+  }
 
   // Handle CONNECT requests for HTTPS traffic
   server.on('connect', async (req, socket, head) => {
