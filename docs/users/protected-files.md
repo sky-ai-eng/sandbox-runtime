@@ -80,7 +80,7 @@ Below the working directory, only what exists when the command is wrapped is pro
 - **Paths inside `node_modules` are not protected.**
 - **A symlink at a protected name is not protected**, and neither is the repository that a `.git` file below the working directory points to (a worktree's, or a submodule's outside `.git/modules/`).
 
-The working directory itself has none of these limits. Its shell files, `.vscode/`, and the other names above are protected whether or not they exist. On macOS it cannot be turned into a repository by a sandboxed `git init`. On Linux it can, and the next command protects the new repository's hooks and config.
+The working directory itself has none of these limits. Its shell files, `.vscode/`, and the other names above are protected whether or not they exist. Where one of them, or the `.claude` or `.git` that holds it, is a symlink, the path it leads to is protected. On macOS it cannot be turned into a repository by a sandboxed `git init`. On Linux it can, and the next command protects the new repository's hooks and config.
 
 Earlier versions on macOS protected these names by pattern at any depth, whether or not they existed. That is why `git clone` and `git init` failed below the working directory there. macOS now makes the same trade Linux always has: new repositories work, and protection below the working directory covers what the scan finds. If you need the old coverage for a deep tree, raise the search depth.
 

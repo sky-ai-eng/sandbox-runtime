@@ -57,8 +57,14 @@ export function realPathOf(p: string): string {
  * nothing, or first the name that is not there, or that `real` lets nobody
  * look for (EACCES), with what the kernel said of it. Whatever else stops the
  * way is thrown. POSIX only.
+ *
+ * `onLink` is told of each link before it is followed: where the link is, and
+ * the names that were still to come after it.
  */
-export function wayTo(folded: string): {
+export function wayTo(
+  folded: string,
+  onLink?: (link: string, after: readonly string[]) => void,
+): {
   real: string
   rest: string[]
   notThere?: unknown
@@ -103,6 +109,7 @@ export function wayTo(folded: string): {
         { code: 'ELOOP', syscall: 'realpath', path: folded },
       )
     }
+    onLink?.(next, rest)
     const target = textOf(fs.readlinkSync, next)
     if (target.startsWith('/')) real = ''
     rest.unshift(...target.split('/'))

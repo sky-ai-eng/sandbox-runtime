@@ -3,6 +3,7 @@ import { spawn } from 'child_process'
 import { homedir } from 'os'
 import * as path from 'path'
 import { logForDebugging } from '../utils/debug.js'
+import { realPathOf, wayTo } from '../utils/real-path.js'
 import { whichSync } from '../utils/which.js'
 import { buildJavaToolOptions } from './java-proxy-agent.js'
 import { pathWithProcessTools } from './macos-process-tools.js'
@@ -26,7 +27,6 @@ import {
   isAtOrUnder,
   isStrictlyUnder as isPathStrictlyUnder,
   nameLocation,
-  pathSpellings,
   getDangerousFiles,
   getDangerousDirectories,
   scanMandatoryDenyPathsSync,
@@ -183,6 +183,14 @@ export function macGetMandatoryDenyPatterns(
   const cwd = normalizePathForSandbox(process.cwd(), { literal: true })
   const beneathCwd = (pattern: string): PathEntry =>
     anchoredGlobEntry(cwd, pattern)
+  // A pattern goes through no link, and the working directory's `.git` can be
+  // one: its submodules' repositories are then where it leads.
+  const git = path.join(cwd, '.git')
+  const gitLeadsTo = whereItLeads(git)
+  const beneathEachGit = (pattern: string): PathEntry[] => [
+    beneathCwd(`**/.git/${pattern}`),
+    ...(gitLeadsTo === git ? [] : [anchoredGlobEntry(gitLeadsTo, pattern)]),
+  ]
   return [
     ...getDangerousFiles(allowGitmodules).map(name => beneathCwd(`**/${name}`)),
     ...getDangerousDirectories(allowIdeDirectories).map(name =>
@@ -196,12 +204,12 @@ export function macGetMandatoryDenyPatterns(
     // is taken for one's: the patterns also cover a ref, or a submodule, of
     // that name in there. The deny covers the directory itself too, so that
     // an absent or emptied one cannot be made a link to somewhere writable.
-    beneathCwd('**/.git/modules/*/**/hooks'),
+    ...beneathEachGit('modules/*/**/hooks'),
     ...(allowGitConfig
       ? []
       : [
           beneathCwd('**/.git/config'),
-          beneathCwd('**/.git/modules/*/**/config'),
+          ...beneathEachGit('modules/*/**/config'),
         ]),
   ]
 }
@@ -429,36 +437,92 @@ interface ResolvedReadConfig {
 }
 
 /**
- * A read entry under both spellings of its path: as written, and with the
- * links on the way resolved. A deny is resolved to its end. An allow is a
- * name, so its last component stays as written. Of a pattern, the directory
- * it starts from is what is resolved. The root is never a second spelling.
+ * Where `p` leads: every link on the way resolved, and the names that are not
+ * there yet put where they would be made. A path that cannot be followed (a
+ * cycle of links, a name that is no text) is given back as written.
  */
-function inBothSpellings(kind: PathListKind, entry: PathEntry): PathEntry[] {
-  const resolved = (p: string): string => pathSpellings(p)[1] ?? p
-  const base = entryBaseDir(entry)
-  const canonical =
-    kind === 'deny' || entry.glob
-      ? resolved(base)
-      : nameLocation(base, resolved)
-  // Nor among the devices: a rule on a name blanked with a link to /dev/null
-  // would be one on /dev/null for every command.
-  if (
-    canonical === base ||
-    canonical === '/' ||
-    isAtOrUnder(canonical, '/dev')
-  ) {
-    return [entry]
+function whereItLeads(p: string): string {
+  try {
+    return realPathOf(p)
+  } catch {
+    // Not all of it is there, or can be looked at.
   }
+  try {
+    const { real, rest } = wayTo(path.resolve(p))
+    return path.resolve(realPathOf(real || '/'), ...rest)
+  } catch {
+    return p
+  }
+}
+
+/**
+ * `entry` starting from `base` in place of the directory it starts from, or
+ * in place of its whole path if it is a name. Nothing where that is no other
+ * entry. Nor is the root one, nor anything among the devices: a rule on a
+ * name blanked with a link to /dev/null would be one on /dev/null for every
+ * command.
+ */
+function startingFrom(base: string, entry: PathEntry): PathEntry[] {
+  const written = entryBaseDir(entry)
+  if (base === written || base === '/' || isAtOrUnder(base, '/dev')) return []
   return [
-    entry,
     entry.glob
       ? {
           glob: true,
-          path: canonical + entry.path.slice(base.length),
-          anchor: canonical,
+          path: base + entry.path.slice(written.length),
+          anchor: base,
         }
-      : { glob: false, path: canonical },
+      : { glob: false, path: base },
+  ]
+}
+
+/**
+ * An entry under both spellings of its path: as written, and with the links
+ * on the way resolved ({@link whereItLeads}). A deny is resolved to its end.
+ * An allowRead entry is a name, so its last component stays as written. Of a
+ * pattern, the directory it starts from is what is resolved.
+ *
+ * THREAT: Seatbelt judges the path a file is really at, so a filter spelled
+ * through a link matches nothing. With the first spelling alone, a command
+ * reads what `denyRead: ["/tmp/x"]` names, /tmp being a link to /private/tmp.
+ *
+ * A deny is resolved wherever it leads, without the boundary that
+ * {@link normalizePathForSandbox} sets: that one keeps an allow from being
+ * widened by a link, and a deny only takes access away.
+ */
+function inBothSpellings(kind: PathListKind, entry: PathEntry): PathEntry[] {
+  const base = entryBaseDir(entry)
+  const canonical =
+    kind === 'deny' || entry.glob
+      ? whereItLeads(base)
+      : nameLocation(base, whereItLeads)
+  return [entry, ...startingFrom(canonical, entry)]
+}
+
+/**
+ * A write deny {@link inBothSpellings}, and as it is spelled from each link on
+ * the way.
+ *
+ * THREAT: a command that may write where a link is can put a folder of its
+ * own there. With `denyWrite: ["/tmp/link/f"]`, it removes /private/tmp/link,
+ * which neither spelling names, and makes the denied path anew. A deny keeps
+ * the directories above it in place, so one spelled from the link keeps the
+ * link there. A read deny needs none of this: what it hides stays where the
+ * second spelling names it.
+ */
+function inEverySpelling(entry: PathEntry): PathEntry[] {
+  const spellings = new Set<string>()
+  try {
+    wayTo(path.resolve(entryBaseDir(entry)), (link, after) => {
+      const names = after.filter(name => name !== '' && name !== '.')
+      spellings.add([link, ...names].join('/'))
+    })
+  } catch {
+    // A cycle, or a name that is no text: the links up to there are kept.
+  }
+  return [
+    ...inBothSpellings('deny', entry),
+    ...[...spellings].flatMap(base => startingFrom(base, entry)),
   ]
 }
 
@@ -972,19 +1036,23 @@ function foundMandatoryDenies(
   allowGitmodules: boolean,
   allowIdeDirectories: boolean,
 ): FoundMandatoryDenies | undefined {
-  const scan = scanMandatoryDenyPathsSync(
-    {
-      cwd: normalizePathForSandbox(process.cwd(), { literal: true }),
-      depth,
-      allowGitConfig,
-      allowGitmodules,
-      allowIdeDirectories,
-    },
-    {
-      maxDirectories: FOUND_SCAN_MAX_DIRECTORIES,
-      maxMs: FOUND_SCAN_MAX_MS,
-      mustNotList: promptsWhenListed(),
-    },
+  const cwd = normalizePathForSandbox(process.cwd(), { literal: true })
+  const scan = whereFound(
+    scanMandatoryDenyPathsSync(
+      {
+        cwd,
+        depth,
+        allowGitConfig,
+        allowGitmodules,
+        allowIdeDirectories,
+      },
+      {
+        maxDirectories: FOUND_SCAN_MAX_DIRECTORIES,
+        maxMs: FOUND_SCAN_MAX_MS,
+        mustNotList: promptsWhenListed(),
+      },
+    ),
+    cwd,
   )
   let reason: string
   if (!scan.complete) {
@@ -1049,9 +1117,39 @@ function canName(scan: MandatoryDenyScan): boolean {
   )
 }
 
+/**
+ * `scan` with each path where it really is. The one link the scan goes
+ * through is the working directory's own `.git`, which holds its submodules'
+ * repositories. That the link stays there is up to the mandatory denies of
+ * the working directory itself, whose `.git/hooks` goes through it.
+ */
+function whereFound(scan: MandatoryDenyScan, cwd: string): MandatoryDenyScan {
+  const leadsTo = new Map<string, string>()
+  const really = (p: string): string => {
+    if (!isPathStrictlyUnder(p, cwd)) return p
+    const below = cwd === '/' ? 1 : cwd.length + 1
+    const end = p.indexOf('/', below)
+    const top = end === -1 ? p : p.slice(0, end)
+    let real = leadsTo.get(top)
+    if (real === undefined) {
+      real = whereItLeads(top)
+      leadsTo.set(top, real)
+    }
+    return path.join(real, p.slice(top.length))
+  }
+  return {
+    ...scan,
+    found: scan.found.map(({ holder, name }) => ({
+      holder: really(holder),
+      name,
+    })),
+    unlisted: scan.unlisted.map(whereItLeads),
+  }
+}
+
 /** A scan's result as entries and {@link LiteralDenyGroup}s. */
 function groupFoundPaths(scan: MandatoryDenyScan): FoundMandatoryDenies {
-  // The names are on disk, with no link on the way from the cwd: they are
+  // The names are on disk, with no link on the way (see whereFound): they are
   // taken as they are, and what a protected name links to is not followed.
   const entry = (literalPath: string): PathEntry => ({
     glob: false,
@@ -1429,7 +1527,8 @@ function generateWriteRules(
   // Combine user-specified and mandatory denies. The caller's spellings are
   // patterns when they read as patterns; the mandatory entries carry their
   // own literal/glob split. Below the working directory the mandatory ones
-  // are what exists there now, or patterns when that is too much to name.
+  // are what exists there now, or patterns when that is too much to name;
+  // no link is followed there, while one in the working directory itself is.
   const found = foundMandatoryDenies(
     mandatoryDenySearchDepth,
     allowGitConfig,
@@ -1438,12 +1537,16 @@ function generateWriteRules(
   )
   const lifted = [allowGitConfig, allowGitmodules, allowIdeDirectories] as const
   const denyEntries = [
-    ...(config.denyWithinAllow || []).map(toPathEntry),
-    ...(config.literalDenyWithinAllow ?? []).map(toLiteralPathEntry),
-    ...macGetMandatoryDenyEntries(...lifted),
+    ...[
+      ...callerEntries(
+        'deny',
+        config.denyWithinAllow,
+        config.literalDenyWithinAllow,
+      ),
+      ...macGetMandatoryDenyEntries(...lifted),
+    ].flatMap(inEverySpelling),
     ...(found ? found.entries : macGetMandatoryDenyPatterns(...lifted)),
   ]
-  denyEntries.push(...alsoReadAs(config.denyWithinAllow, 'deny'))
 
   const { groups, rest: ungrouped } = groupLiteralDenyPaths(denyEntries)
   if (found) groups.push(...found.groups)

@@ -257,6 +257,12 @@ describe.if(!isWindows)('realPathOf', () => {
     expect(wayTo(at(to))).toMatchObject({ real: at(real), rest })
   })
 
+  it('tells of each link on the way, and of the names after it', () => {
+    const links: [string, readonly string[]][] = []
+    wayTo(at('a\\b/nowhere/in'), (link, after) => links.push([link, after]))
+    expect(links).toEqual([[at('a\\b/nowhere'), ['in']]])
+  })
+
   // root searches a directory of any mode.
   it.if(process.getuid?.() !== 0).each([
     ['shut\\/in/deep', ['in', 'deep']],
