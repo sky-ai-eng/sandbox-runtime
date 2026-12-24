@@ -171,6 +171,36 @@ const scenarios = {
     origin.end()
     return allClosed(proxy.client, proxy.upstream)
   },
+  async 'the client has ended, and the origin answers bit by bit'() {
+    TUNNEL_TIMEOUTS.stalledMs = 1_000
+    const { client, origin } = await openTunnel()
+    origin.allowHalfOpen = true
+    origin.resume()
+    client.end('request')
+    await once(origin, 'end')
+    // For longer than the limit, which is on silence.
+    for (let i = 0; i < 5; i++) {
+      await sleep(300)
+      origin.write(CHUNK)
+    }
+    origin.end()
+    return missing(client, 5 * CHUNK.length)
+  },
+  async 'the client has ended, and the origin never answers'() {
+    TUNNEL_TIMEOUTS.stalledMs = 200
+    const { client, origin, proxy } = await openTunnel()
+    origin.allowHalfOpen = true
+    origin.resume()
+    client.resume().end('request')
+    return allClosed(client, proxy.client, proxy.upstream)
+  },
+  async 'the client has ended, and the origin takes nothing'() {
+    TUNNEL_TIMEOUTS.stalledMs = 200
+    const { client, proxy } = await openTunnel()
+    await fill(client, () => proxy.upstream.writableLength > 0)
+    client.end()
+    return allClosed(proxy.client, proxy.upstream)
+  },
   // The last, since it closes the proxy.
   async 'the client has ended on a slow origin, and the proxy closes'() {
     TUNNEL_TIMEOUTS.stalledMs = 300_000

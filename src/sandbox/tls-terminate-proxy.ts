@@ -891,6 +891,11 @@ export function closeAfterFlush(
  * the upstream. A client that fails takes the upstream with it. `open` holds
  * the upstream until it closes, which can be after the client has, for the
  * proxy to destroy when it closes itself.
+ *
+ * A client that has ended may be waiting for the answer, or may be gone: the
+ * two look the same until something is sent to it. So its end is passed on to
+ * the upstream, and the tunnel stays open until nothing has moved for
+ * `stalledMs`.
  */
 export function relayTunnel(
   client: Duplex,
@@ -902,7 +907,26 @@ export function relayTunnel(
   upstream.pipe(client, { end: false })
   // Later, so that an error held until now comes first and can be answered.
   upstream.once('end', () => setImmediate(() => client.end()))
+  client.allowHalfOpen = true
   client.pipe(upstream)
+  client.once('end', () => {
+    if (upstream.destroyed) return
+    // On Node, a write that is still waiting holds the process open anyway.
+    upstream.unref()
+    // Not the socket's own setTimeout(): under Bun before 1.5.0 it does not
+    // fire while a write is waiting.
+    let queued = upstream.writableLength + client.writableLength
+    let still = 0
+    upstream.on('data', () => (still = 0))
+    const stalled = setInterval(() => {
+      const before = queued
+      queued = upstream.writableLength + client.writableLength
+      still = queued === before ? still + 1 : 0
+      if (still >= LOOKS) upstream.destroy()
+    }, TUNNEL_TIMEOUTS.stalledMs / LOOKS)
+    stalled.unref?.()
+    upstream.once('close', () => clearInterval(stalled))
+  })
   upstream.on('error', () => upstream.destroy())
   // After the pipes: closing, they pause what closeAfterFlush reads on.
   upstream.once('close', () => {
@@ -910,11 +934,9 @@ export function relayTunnel(
     closeAfterFlush(client, () => {})
   })
   client.once('close', () => {
-    if (client.readableEnded && upstream.writableLength > 0) {
-      // On Node, a write that is still waiting holds the process open anyway.
-      upstream.unref()
+    if (client.readableEnded && upstream.writableLength > 0)
       closeAfterFlush(upstream, () => {})
-    } else upstream.destroy()
+    else upstream.destroy()
   })
 }
 

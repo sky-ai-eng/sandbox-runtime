@@ -128,7 +128,7 @@ describe.if(isLinux && bwrapCanNamespaceNetwork() && has('socat'))(
 
     for (const port of [3128, 1080]) {
       it(`waits for the relay on ${port} when it is the later one`, async () => {
-        const later = `case "$1" in *:${port},*) sleep 0.15 ;; esac\nexec socat "$@"`
+        const later = `case "$2" in *:${port},*) sleep 0.15 ;; esac\nexec socat "$@"`
         expect((await run(later)).lines).toEqual(['3128 up', '1080 up'])
       })
     }
@@ -139,7 +139,7 @@ describe.if(isLinux && bwrapCanNamespaceNetwork() && has('socat'))(
         writeFileSync(uptime, '99.99 1.00\n')
         writeFileSync(`${uptime}.next`, '100.00 1.00\n')
         const later =
-          'case "$1" in *:3128,*)\n' +
+          'case "$2" in *:3128,*)\n' +
           `  sleep 0.1; mv ${uptime}.next ${uptime}; sleep 0.1 ;;\n` +
           'esac\nexec socat "$@"'
         expect((await run(later, { sh, uptime })).lines).toEqual([
@@ -153,7 +153,7 @@ describe.if(isLinux && bwrapCanNamespaceNetwork() && has('socat'))(
     // version. These two stand-ins make it, so that the socat here does not.
     it('listens on IPv4 where socat cannot on IPv6, and would', async () => {
       const noIPv6 =
-        'case "$1" in TCP-LISTEN:* | TCP6-LISTEN:*) exit 1 ;; esac\nexec socat "$@"'
+        'case "$2" in TCP-LISTEN:* | TCP6-LISTEN:*) exit 1 ;; esac\nexec socat "$@"'
       expect((await run(noIPv6)).lines).toEqual(['3128 up', '1080 up'])
     })
 

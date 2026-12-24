@@ -985,12 +985,6 @@ export function createHttpProxyServer(options: HttpProxyServerOptions): Server {
         socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       }
       disarmDecisionWindowEof()
-      // An established tunnel relays each TCP direction independently: a
-      // client that half-closes (FIN after its request bytes) must still
-      // receive the upstream's reply. Without this, runtimes that default
-      // http-server sockets to allowHalfOpen=false auto-close the client
-      // side on FIN and the reply is lost.
-      socket.allowHalfOpen = true
       // Forward any bytes the client sent in the same packet as the CONNECT
       // (Node delivers these as the `head` buffer, not via the socket stream),
       // plus anything the ClientHello sniff consumed when mitmCA is on.
