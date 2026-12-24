@@ -15,7 +15,7 @@ srt --settings /path/to/srt-settings.json npm install
 
 ## The settings file
 
-`srt` reads its configuration from `~/.srt-settings.json`, or from the file named with `--settings`. [Configuration](configuration.md) describes the format.
+`srt` reads its configuration from `~/.srt-settings.json`, or from the file named with `--settings`. [Configuration](configuration.md) describes the format. On macOS and Linux, the command cannot write either file (see [Files that are always write-protected](protected-files.md)).
 
 With no file at `~/.srt-settings.json`, `srt` runs with built-in defaults: no network access, no writes outside the default write paths, and unrestricted reads.
 

@@ -24,8 +24,13 @@ export const DANGEROUS_FILES = [
   '.gitmodules',
   '.bashrc',
   '.bash_profile',
+  '.bash_login',
+  '.bash_logout',
+  '.zshenv',
   '.zshrc',
   '.zprofile',
+  '.zlogin',
+  '.zlogout',
   '.profile',
   '.ripgreprc',
   '.mcp.json',
@@ -37,6 +42,34 @@ export const DANGEROUS_FILES = [
  */
 export function getDangerousFiles(allowGitmodules = false): string[] {
   return DANGEROUS_FILES.filter(f => !(allowGitmodules && f === '.gitmodules'))
+}
+
+/**
+ * What a write deny on the single file `file` names, whether or not it is
+ * there: its own name, and the file it leads to if it is a link. Nothing if it
+ * is no regular file: a deny on a directory would take in everything below it,
+ * and a device or a pipe has no content to keep. POSIX only.
+ */
+export function fileDenyPaths(file: string): string[] {
+  try {
+    if (!fs.statSync(file).isFile()) return []
+  } catch {
+    // Absent, or not to be looked at.
+  }
+  const canonicalOf = (p: string): string => pathSpellings(p).at(-1) ?? p
+  return [...new Set([nameLocation(file, canonicalOf), canonicalOf(file)])]
+}
+
+/**
+ * The write denies for the config file that `RIPGREP_CONFIG_PATH` has ripgrep
+ * read.
+ *
+ * THREAT: it can name a program for ripgrep to run (`--pre`), so a command
+ * that writes it has one run at the user's next `rg`, outside the sandbox.
+ */
+export function ripgrepConfigDenyPaths(): string[] {
+  const file = process.env.RIPGREP_CONFIG_PATH
+  return file ? fileDenyPaths(path.resolve(file)) : []
 }
 
 /**

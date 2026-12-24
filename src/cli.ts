@@ -7,6 +7,7 @@ import type { SandboxRuntimeConfig } from './sandbox/sandbox-config.js'
 import { spawn, type ChildProcess } from 'child_process'
 import { logForDebugging } from './utils/debug.js'
 import { loadConfig, loadConfigFromString } from './utils/config-loader.js'
+import { fileDenyPaths } from './sandbox/sandbox-utils.js'
 import * as readline from 'readline'
 import * as fs from 'fs'
 import * as net from 'net'
@@ -72,6 +73,32 @@ function getDefaultConfig(): SandboxRuntimeConfig {
       allowRead: [],
       allowWrite: [],
       denyWrite: [],
+    },
+  }
+}
+
+/**
+ * `config`, with writes denied to the settings file it was loaded from and to
+ * the default one, there or not. Not on Windows, whose backend has none of
+ * the always-on write protections.
+ *
+ * THREAT: a command that writes one of them sets the rules of the next run.
+ */
+function protectSettingsFiles(
+  config: SandboxRuntimeConfig,
+  configPath: string,
+): SandboxRuntimeConfig {
+  if (process.platform === 'win32') return config
+  const files = new Set([path.resolve(configPath), getDefaultConfigPath()])
+  const denied = [...files].flatMap(fileDenyPaths)
+  return {
+    ...config,
+    filesystem: {
+      ...config.filesystem,
+      denyWrite: [
+        ...config.filesystem.denyWrite,
+        ...denied.map(file => ({ path: file, literal: true as const })),
+      ],
     },
   }
 }
@@ -410,6 +437,7 @@ async function main(): Promise<void> {
               refuseSettings(loaded.reason, FILE_RULES)
               break
           }
+          runtimeConfig = protectSettingsFiles(runtimeConfig, configPath)
 
           // Windows: srtWin.path is required (no ambient vendor
           // fallback). When the user's config doesn't set it, this
@@ -538,7 +566,11 @@ async function main(): Promise<void> {
                 logForDebugging(
                   `Config updated from control fd: ${JSON.stringify(update.config)}`,
                 )
-                SandboxManager.updateConfig(update.config)
+                // One read while the command is still being wrapped decides
+                // what it is wrapped with.
+                SandboxManager.updateConfig(
+                  protectSettingsFiles(update.config, configPath),
+                )
               } else if (update.kind === 'invalid') {
                 // The caller has to learn its update was dropped, and which
                 // fields made it invalid, whether or not it runs srt with

@@ -201,6 +201,94 @@ describe.if(isSupportedPlatform)(
           expect(readFileSync(name, 'utf8')).toBe(ORIGINAL_CONTENT)
         })
       }
+
+      // Spelled out: the loop above passes whatever the list leaves out.
+      it.each([
+        ['bash', ['.bash_profile', '.bash_login', '.profile', '.bashrc']],
+        ['bash, when it ends', ['.bash_logout']],
+        ['zsh', ['.zshenv', '.zprofile', '.zshrc', '.zlogin']],
+        ['zsh, when it ends', ['.zlogout']],
+      ])('holds every file read by %s', async (_, names) => {
+        for (const name of names) {
+          writeFileSync(name, ORIGINAL_CONTENT)
+
+          await runSandboxed(
+            `echo x > ${name}; rm -f ${name}; echo x > new; mv -f new ${name}`,
+          )
+
+          expect([name, readFileSync(name, 'utf8')]).toEqual([
+            name,
+            ORIGINAL_CONTENT,
+          ])
+        }
+      })
+    })
+
+    describe('The config file RIPGREP_CONFIG_PATH names', () => {
+      const savedVariable = process.env.RIPGREP_CONFIG_PATH
+      const HOLDER = join(TEST_DIR, 'ripgrep')
+      const CONFIG = join(HOLDER, 'config')
+
+      beforeEach(() => mkdirSync(HOLDER))
+      afterEach(() => {
+        if (savedVariable === undefined) delete process.env.RIPGREP_CONFIG_PATH
+        else process.env.RIPGREP_CONFIG_PATH = savedVariable
+        cleanupBwrapMountPoints({ force: true })
+        rmSync(HOLDER, { recursive: true, force: true })
+      })
+
+      it.each([
+        ['', CONFIG],
+        [', spelled from the working directory,', 'ripgrep/config'],
+      ])('is not written%s', async (_, spelling) => {
+        writeFileSync(CONFIG, ORIGINAL_CONTENT)
+        process.env.RIPGREP_CONFIG_PATH = spelling
+
+        const { success } = await runSandboxed(
+          `echo ${MODIFIED_CONTENT} > ${CONFIG} || (rm -f ${CONFIG}; mv ${HOLDER} aside; false)`,
+        )
+
+        expect(success).toBe(false)
+        expect(readFileSync(CONFIG, 'utf8')).toBe(ORIGINAL_CONTENT)
+      })
+
+      it('is not written behind a link', async () => {
+        const target = join(HOLDER, 'target')
+        writeFileSync(target, ORIGINAL_CONTENT)
+        symlinkSync('target', CONFIG)
+        process.env.RIPGREP_CONFIG_PATH = CONFIG
+
+        for (const name of [CONFIG, target]) {
+          const result = await runSandboxedWrite(name, MODIFIED_CONTENT)
+          expect(result.success).toBe(false)
+        }
+        expect(readFileSync(target, 'utf8')).toBe(ORIGINAL_CONTENT)
+      })
+
+      it('is not made', async () => {
+        process.env.RIPGREP_CONFIG_PATH = CONFIG
+
+        const result = await runSandboxedWrite(CONFIG, MODIFIED_CONTENT)
+
+        expect(result.success).toBe(false)
+        cleanupBwrapMountPoints({ force: true })
+        expect(existsSync(CONFIG)).toBe(false)
+      })
+
+      it.each([
+        ['a folder', HOLDER],
+        ['a device', '/dev/null'],
+        ['nothing', ''],
+      ])('takes no write away when it is %s', async (_, value) => {
+        process.env.RIPGREP_CONFIG_PATH = value
+
+        const { success, stderr } = await runSandboxed(
+          `echo ${MODIFIED_CONTENT} > ${CONFIG} && echo x > /dev/null`,
+        )
+
+        expect({ success, stderr }).toEqual({ success: true, stderr: '' })
+        expect(readFileSync(CONFIG, 'utf8').trim()).toBe(MODIFIED_CONTENT)
+      })
     })
 
     describe('Git hooks and config should be blocked', () => {
@@ -1717,9 +1805,9 @@ describe.if(isSupportedPlatform)(
           )
 
           expect(result.success).toBe(false)
-          // Verify file content was NOT written (bwrap creates empty mount point)
-          const content = readFileSync(nonExistentFile, 'utf8')
-          expect(content).toBe('')
+          // Verify file content was NOT written: what is there on the host is
+          // the mount point, which holds nothing
+          expect(statSync(nonExistentFile).size).toBe(0)
 
           cleanupBwrapMountPoints()
         })
@@ -1908,10 +1996,7 @@ describe.if(isSupportedPlatform)(
             // write from sandbox A. If cleanup had deleted the mount point
             // early, A's bind mount would have detached and the write would
             // have landed on the host.
-            const content = existsSync(protectedFile)
-              ? readFileSync(protectedFile, 'utf8')
-              : ''
-            expect(content).not.toContain('hooks')
+            expect(statSync(protectedFile).size).toBe(0)
 
             cleanupBwrapMountPoints()
           } finally {
@@ -1969,10 +2054,7 @@ describe.if(isSupportedPlatform)(
 
             await exitA
 
-            const content = existsSync(protectedFile)
-              ? readFileSync(protectedFile, 'utf8')
-              : ''
-            expect(content).not.toContain('WRITTEN')
+            expect(statSync(protectedFile).size).toBe(0)
 
             cleanupBwrapMountPoints()
           } finally {
@@ -2185,7 +2267,7 @@ describe.if(isSupportedPlatform)(
 
               writeFileSync('go', '')
               await exitC
-              expect(readFileSync('.bashrc', 'utf8')).toBe('')
+              expect(statSync('.bashrc').size).toBe(0)
 
               cleanupBwrapMountPoints()
               expect(existsSync('.bashrc')).toBe(false)

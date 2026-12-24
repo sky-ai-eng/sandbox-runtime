@@ -1,15 +1,18 @@
-import { describe, test, expect } from 'bun:test'
+import { afterEach, beforeEach, describe, test, expect } from 'bun:test'
 import { spawn, spawnSync } from 'node:child_process'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { isLinux } from './helpers/platform.js'
+import { dirname, join } from 'node:path'
+import { isLinux, isWindows } from './helpers/platform.js'
 
 /**
  * Get the path to the CLI entry point
@@ -273,6 +276,89 @@ describe('CLI', () => {
         expect(result.status).toBe(0)
         expect(result.stdout).toContain('no-settings-file')
       })
+    })
+  })
+
+  // Nobody runs a settings file, but the next srt takes its rules from it.
+  describe.skipIf(isWindows)('writes to the settings files', () => {
+    let home: string
+    let named: string
+    let byDefault: string
+    const settings = (): string =>
+      JSON.stringify({
+        network: { allowedDomains: [], deniedDomains: [] },
+        filesystem: { denyRead: [], allowWrite: [home], denyWrite: [] },
+      })
+
+    beforeEach(() => {
+      home = realpathSync(mkdtempSync(join(tmpdir(), 'srt-cli-home-')))
+      mkdirSync(join(home, 'project'))
+      named = join(home, 'project', 'srt.json')
+      byDefault = join(home, '.srt-settings.json')
+    })
+    afterEach(() => rmSync(home, { recursive: true, force: true }))
+
+    /** Everything a command could do to put its own rules at `file`. */
+    const attack = (file: string): string =>
+      `echo {} > ${file}; rm -f ${file}; echo {} > ${file}.new; mv -f ${file}.new ${file}; ` +
+      `mv ${dirname(file)} ${dirname(file)}-aside; echo x > ${join(home, 'other')}`
+
+    test('are refused to the file --settings names', () => {
+      writeFileSync(named, settings())
+
+      const { status } = runCli(['--settings', named, '-c', attack(named)], {
+        home,
+      })
+
+      // The last write, to a file beside it, is allowed.
+      expect(status).toBe(0)
+      expect(readFileSync(named, 'utf-8')).toBe(settings())
+    })
+
+    test('are refused to the default file, whichever srt was run with', () => {
+      for (const file of [byDefault, named]) {
+        writeFileSync(byDefault, settings())
+        writeFileSync(named, settings())
+
+        const { status } = runCli(
+          [
+            ...(file === named ? ['--settings', named] : []),
+            '-c',
+            attack(byDefault),
+          ],
+          { home },
+        )
+
+        expect(status).toBe(0)
+        expect(readFileSync(byDefault, 'utf-8')).toBe(settings())
+      }
+    })
+
+    test('do not make a default file that is not there', () => {
+      writeFileSync(named, settings())
+
+      const { status } = runCli(
+        ['--settings', named, '-c', attack(byDefault)],
+        { home },
+      )
+
+      expect(status).toBe(0)
+      expect(existsSync(byDefault)).toBe(false)
+      expect(existsSync(join(home, 'other'))).toBe(true)
+    })
+
+    test('are refused to the file a link leads to', () => {
+      const target = join(home, 'project', 'dotfile')
+      writeFileSync(target, settings())
+      symlinkSync(target, byDefault)
+
+      // On Linux the link itself can be replaced.
+      for (const file of isLinux ? [target] : [target, byDefault]) {
+        const { status } = runCli(['-c', attack(file)], { home })
+
+        expect(status).toBe(0)
+        expect(readFileSync(byDefault, 'utf-8')).toBe(settings())
+      }
     })
   })
 
