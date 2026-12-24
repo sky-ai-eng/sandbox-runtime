@@ -392,39 +392,71 @@ describe('buildMaskedFileBinds', () => {
     store.dispose()
   })
 
-  test('skips a masked entry that resolves to a directory', () => {
-    const reg = new SentinelRegistry()
-    const store = new MaskedFileStore()
-    const { binds } = buildMaskedFileBinds(
-      [{ path: SUBDIR, mode: 'mask' }],
-      [],
-      reg,
-      store,
-    )
-    expect(binds).toHaveLength(0)
-    expect(reg.size).toBe(0)
-    store.dispose()
-  })
+  // 0xFF is never valid in UTF-8. A utf8 read would silently replace it
+  // with U+FFFD and the proxy would inject corrupted bytes.
+  const BINARY = Buffer.from([0x67, 0x68, 0x70, 0x5f, 0xff, 0xfe])
 
-  test('skips a masked file with non-UTF-8 content', () => {
-    // 0xFF is never valid in UTF-8. A utf8 read would silently replace it
-    // with U+FFFD and the proxy would inject corrupted bytes; we skip
-    // instead so the misconfiguration surfaces.
-    const binFile = join(FIXTURE_DIR, 'binary-cred')
-    writeFileSync(binFile, Buffer.from([0x67, 0x68, 0x70, 0x5f, 0xff, 0xfe]))
-    const reg = new SentinelRegistry()
-    const store = new MaskedFileStore()
-    const { binds, degradeToDenyPaths } = buildMaskedFileBinds(
-      [{ path: binFile, mode: 'mask' }],
-      [],
-      reg,
-      store,
-    )
-    expect(binds).toHaveLength(0)
-    expect(degradeToDenyPaths).toHaveLength(0)
-    expect(reg.size).toBe(0)
-    store.dispose()
-  })
+  for (const [what, make] of [
+    ['a directory', () => SUBDIR],
+    [
+      'a file that is not UTF-8',
+      () => {
+        const binFile = join(FIXTURE_DIR, 'binary-cred')
+        writeFileSync(binFile, BINARY)
+        return binFile
+      },
+    ],
+  ] as const) {
+    describe(`${what} cannot be masked`, () => {
+      const build = (entry: {
+        extract?: string
+        onExtractNoMatch?: 'warn' | 'deny' | 'error'
+      }) => {
+        const path = make()
+        const reg = new SentinelRegistry()
+        const store = new MaskedFileStore()
+        const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+          const built = buildMaskedFileBinds(
+            [{ path, mode: 'mask', ...entry }],
+            [],
+            reg,
+            store,
+          )
+          expect(built.binds).toHaveLength(0)
+          expect(reg.size).toBe(0)
+          return {
+            path,
+            denied: built.degradeToDenyPaths,
+            warnings: warnSpy.mock.calls.map(c => c[0] as string),
+          }
+        } finally {
+          warnSpy.mockRestore()
+          store.dispose()
+        }
+      }
+
+      test('a whole-file entry is denied, with a warning', () => {
+        const { path, denied, warnings } = build({})
+        expect(denied).toEqual([path])
+        expect(warnings).toHaveLength(1)
+        expect(warnings[0]).toContain(path)
+        expect(warnings[0]).toContain('denied')
+      })
+
+      test('an extract entry follows onExtractNoMatch', () => {
+        const extract = 'token=(\\S+)'
+        const unset = build({ extract })
+        expect(unset.denied).toHaveLength(0)
+        expect(unset.warnings[0]).toContain('UNPROTECTED')
+        const deny = build({ extract, onExtractNoMatch: 'deny' })
+        expect(deny.denied).toEqual([deny.path])
+        expect(() => build({ extract, onExtractNoMatch: 'error' })).toThrow(
+          /onExtractNoMatch: "error"/,
+        )
+      })
+    })
+  }
 
   test('ignores deny-mode entries', () => {
     const reg = new SentinelRegistry()
@@ -1223,6 +1255,59 @@ describe.if(isLinux)('extract no-match onExtractNoMatch on Linux', () => {
     expect((thrown as Error).message).toMatch(
       /matched nothing.*onExtractNoMatch: "error"/,
     )
+  })
+})
+
+describe.if(isLinux)('a masked path that cannot be masked, on Linux', () => {
+  const TEST_DIR = join(
+    realpathSync(tmpdir()),
+    'srt-credmask-unmaskable-' + Date.now(),
+  )
+  const CRED_DIR = join(TEST_DIR, 'creds')
+  const BINARY_FILE = join(TEST_DIR, 'keytab')
+  const SECRET = 'plain-text-in-an-unmaskable-path'
+
+  beforeAll(() => {
+    mkdirSync(CRED_DIR, { recursive: true })
+    writeFileSync(join(CRED_DIR, 'token'), SECRET)
+    writeFileSync(
+      BINARY_FILE,
+      Buffer.concat([Buffer.from(SECRET), Buffer.from([0xff, 0xfe])]),
+    )
+  })
+
+  afterAll(async () => {
+    await SandboxManager.reset()
+    rmSync(TEST_DIR, { recursive: true, force: true })
+  })
+
+  test('a directory and a binary file are unreadable', async () => {
+    await SandboxManager.reset()
+    await SandboxManager.initialize({
+      network: { allowedDomains: [], deniedDomains: [] },
+      filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+      credentials: {
+        files: [
+          { path: CRED_DIR, mode: 'mask' },
+          { path: BINARY_FILE, mode: 'mask' },
+        ],
+        allowPlaintextInject: true,
+      },
+    })
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapped = await SandboxManager.wrapWithSandbox(
+        `cat ${CRED_DIR}/token; cat ${BINARY_FILE}; echo ran`,
+      )
+      const result = spawnSync(wrapped, {
+        shell: true,
+        encoding: 'utf8',
+        timeout: 10000,
+      })
+      expect(result.stdout).toBe('ran\n')
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
 

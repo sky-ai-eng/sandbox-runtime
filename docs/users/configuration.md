@@ -90,3 +90,6 @@ Without it, `open`, `osascript`, and anything that scripts other apps fail with 
 ### `credentials`
 
 Each entry in `credentials.envVars` and `credentials.files` has a `mode`: `"deny"` withholds the value, and `"mask"` substitutes a sentinel that the proxy swaps for the real value on egress to the entry's `injectHosts` (default: `network.allowedDomains`). Masking requires `network.tlsTerminate` unless `credentials.allowPlaintextInject` opts out. macOS denies a masked file instead of masking it.
+
+- **When nothing matches:** if `extract` or `decode` finds nothing to mask, `onExtractNoMatch` decides: `"warn"` (the default) leaves the value readable and prints a warning, `"deny"` withholds it, and `"error"` fails the wrap.
+- **Directories and binary files:** they cannot be masked. An entry with `extract` or `decode` follows `onExtractNoMatch`, and any other is denied with a warning.

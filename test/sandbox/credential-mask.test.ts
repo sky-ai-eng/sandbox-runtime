@@ -973,6 +973,29 @@ describe.if(isLinux)('env decode: "jwt" masking on Linux (bwrap)', () => {
     }
   })
 
+  test('a non-JWT value with onExtractNoMatch "deny" → variable unset', async () => {
+    const NOT_JWT_VAR = 'SRT_TEST_NOT_A_JWT'
+    process.env[NOT_JWT_VAR] = 'hunter2-not-a-jwt'
+    try {
+      await SandboxManager.reset()
+      const config = decodeConfig(NOT_JWT_VAR)
+      config.credentials!.envVars![0]!.onExtractNoMatch = 'deny'
+      await SandboxManager.initialize(config)
+      const wrapped = await SandboxManager.wrapWithSandbox(
+        `printenv ${NOT_JWT_VAR}; echo ran`,
+      )
+      const result = spawnSync(wrapped, {
+        shell: true,
+        encoding: 'utf8',
+        timeout: 10000,
+        env: { ...process.env, [NOT_JWT_VAR]: 'hunter2-not-a-jwt' },
+      })
+      expect(result.stdout).toBe('ran\n')
+    } finally {
+      delete process.env[NOT_JWT_VAR]
+    }
+  })
+
   test('an unset decode var is skipped silently', async () => {
     const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
     try {

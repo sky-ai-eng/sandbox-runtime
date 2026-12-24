@@ -297,6 +297,10 @@ const extractPatternSchema = z.string().superRefine((val, ctx) => {
  * verification are scanned — a duplicate is the same value and reuses the
  * verified capture's fake without re-verification.
  *
+ * A directory, or a file that is not UTF-8 text, cannot be masked. With
+ * `extract` or `decode`, `onExtractNoMatch` decides, as for a pattern that
+ * matches nothing; without them, the path is denied, with a stderr warning.
+ *
  * On macOS, SBPL cannot redirect reads, so `mode: "mask"` (with or without
  * `extract`/`decode`) currently degrades to `mode: "deny"` (the file is
  * unreadable inside the sandbox). Nor can an ACL, so on Windows it does too.
@@ -340,10 +344,11 @@ export const CredentialFileConfigSchema = z.strictObject({
     .optional()
     .describe(
       'What to do when extract matches nothing (or, with decode, no ' +
-        'candidate verifies): "warn" (default — stderr warning, file left ' +
-        'readable), "deny" (degrade to mode "deny" — file unreadable), or ' +
-        '"error" (throw at wrap time). Only meaningful with mode "mask" ' +
-        'and extract or decode set.',
+        'candidate verifies), or the path is a directory or not UTF-8 ' +
+        'text: "warn" (default — stderr warning, file left readable), ' +
+        '"deny" (degrade to mode "deny" — file unreadable), or "error" ' +
+        '(throw at wrap time). Only meaningful with mode "mask" and ' +
+        'extract or decode set.',
     ),
   decode: z
     .enum(['jwt'])
@@ -460,10 +465,10 @@ export const CredentialFileConfigSchema = z.strictObject({
  * working. The proxy substitutes both the whole rebuilt token (sent as a
  * bearer credential) and each claim sentinel (extracted and sent alone).
  *
- * If the variable is set but its value does not verify as a JWT — or, with
- * `maskClaims`, no named claim is present as a string — nothing was masked:
- * the entry currently fails open — the real value stays in the sandbox
- * environment and a loud stderr warning names the variable.
+ * If the variable's value does not verify as a JWT — or, with
+ * `maskClaims`, no named claim is present as a string — and `extract` is
+ * set, each JWT the pattern captures is masked the same way. If nothing was
+ * masked, `onExtractNoMatch` decides (default `"warn"`).
  */
 export const CredentialEnvVarConfigSchema = z.strictObject({
   name: envVarNameSchema.describe('Environment variable name'),
@@ -480,7 +485,8 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
         'is "mask"; accepted but ignored for "deny".',
     ),
   /**
-   * What to do when `extract` matches nothing in the value at runtime.
+   * What to do when `extract` matches nothing in the value at runtime —
+   * or, with `decode`, when nothing verifies as a JWT.
    *
    * - `"warn"` (default): emit a stderr warning and let the variable pass
    *   through unmasked inside the sandbox (fail-open). A non-matching
@@ -494,17 +500,18 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
    * - `"error"`: throw at wrap time so nothing runs until the operator
    *   fixes the regex.
    *
-   * Only meaningful when `mode` is `"mask"` and `extract` is set;
-   * accepted but ignored otherwise.
+   * Only meaningful when `mode` is `"mask"` and `extract` or `decode` is
+   * set; accepted but ignored otherwise.
    */
   onExtractNoMatch: z
     .enum(['warn', 'deny', 'error'])
     .optional()
     .describe(
-      'What to do when extract matches nothing: "warn" (default — stderr ' +
-        'warning, variable passes through unmasked), "deny" (variable ' +
-        'unset inside the sandbox), or "error" (throw at wrap time). Only ' +
-        'meaningful with mode "mask" and extract set.',
+      'What to do when extract matches nothing (or, with decode, nothing ' +
+        'verifies): "warn" (default — stderr warning, variable passes ' +
+        'through unmasked), "deny" (variable unset inside the sandbox), or ' +
+        '"error" (throw at wrap time). Only meaningful with mode "mask" ' +
+        'and extract or decode set.',
     ),
   decode: z
     .enum(['jwt'])
@@ -514,9 +521,10 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
         'value is verified to actually be a JWT and replaced with a ' +
         'structurally valid fake JWT so client-side token parsing keeps ' +
         'working; the proxy swaps the whole fake token on egress. If the ' +
-        'value does not verify, the variable is left unmasked with a ' +
-        'stderr warning (fail-open). Only meaningful when mode is "mask"; ' +
-        'accepted but ignored for "deny".',
+        'value does not verify, each JWT that extract captures is masked ' +
+        'instead. If nothing verifies, behaviour is governed by ' +
+        'onExtractNoMatch (default "warn"). Only meaningful when mode is ' +
+        '"mask"; accepted but ignored for "deny".',
     ),
   /**
    * Names of top-level payload claims to mask inside the decoded value —
@@ -530,9 +538,8 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
    * preserved verbatim, so a tool that decodes the token and reads a
    * non-secret claim (issuer, audience, user id) keeps working while the
    * secret claim is protected. A named claim that is absent or non-string
-   * is skipped. If no named claim matches, nothing was masked and the
-   * entry fails open with a stderr warning — same path as a value that
-   * does not verify as a JWT.
+   * is skipped. If no named claim matches, nothing was masked — same path
+   * as a value that does not verify as a JWT.
    *
    * Requires `decode` (there is no payload to look inside otherwise); an
    * explicitly empty list is rejected — see the superRefine below.
@@ -545,9 +552,9 @@ export const CredentialEnvVarConfigSchema = z.strictObject({
         'value, instead of replacing the whole token. Each named claim ' +
         'present with a string value gets its own sentinel; all other ' +
         'claims are preserved so claim-reading clients keep working. ' +
-        'Requires decode. If no named claim matches, the variable is left ' +
-        'unmasked with a stderr warning (fail-open). Only meaningful when ' +
-        'mode is "mask"; accepted but ignored for "deny".',
+        'Requires decode. If no named claim matches, behaviour is governed ' +
+        'by onExtractNoMatch (default "warn"). Only meaningful when mode ' +
+        'is "mask"; accepted but ignored for "deny".',
     ),
   injectHosts: z
     .array(domainPatternSchema)
