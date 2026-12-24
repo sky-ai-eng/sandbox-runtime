@@ -12,6 +12,7 @@ Allowed traffic uses two proxies that `srt` runs on the host: an HTTP proxy for 
 | `network.deniedDomains`       | string array            | none    | Domains the command may not reach. Checked first, so it wins over `allowedDomains`. A bare `*` (or `*:22`) denies everything. |
 | `network.deniedDomainReasons` | map of string to string | none    | A reason for each `deniedDomains` entry, matched by exact string.                                                             |
 | `network.allowLocalBinding`   | boolean                 | `false` | Let the command use local ports directly.                                                                                     |
+| `network.allowLocalPorts`     | number array            | `[]`    | macOS only: `localhost` ports the command may connect to directly.                                                            |
 
 An entry may end in `:port` (`api.example.com:443`, `*.example.com:8443`) to match only that destination port. Without a port, an entry matches any port. IPv6 literals must be bracketed (`[::1]`, `[2001:db8::1]:443`). An unbracketed entry with several colons is rejected.
 
@@ -22,6 +23,8 @@ An entry may end in `:port` (`api.example.com:443`, `*.example.com:8443`) to mat
 - **macOS:** bind and accept on any local port, and connect to `localhost` on any port.
 - **Windows:** connect to loopback addresses on any TCP or UDP port. See [Local servers on Windows](../platforms/windows/configuration.md#local-servers).
 - **Linux:** ignored. The sandbox has its own loopback, which is always usable and is not the host's.
+
+`allowLocalPorts` opens connecting to the listed ports, and not binding or accepting. What listens there runs outside the sandbox, so a proxy or forwarder on a listed port carries traffic past `allowedDomains`. Windows and Linux ignore the setting.
 
 ## Resolved-address check
 
@@ -47,7 +50,7 @@ The check does not cover:
 
 - Allowlist entries that are IP literals. A hostname may resolve to an otherwise denied address when that literal, on that port, is in `allowedDomains`. For `myapp.test` mapped to a local server, use `["myapp.test", "127.0.0.1:3000"]`. A literal in `deniedDomains` still wins.
 - Connections through `parentProxy` (including one from `HTTP_PROXY` or `HTTPS_PROXY`) or `mitmProxy`. That hop owns its address policy.
-- Connections that bypass the proxy, such as loopback connections under `allowLocalBinding` on macOS.
+- Connections that bypass the proxy, such as loopback connections under `allowLocalBinding` or `allowLocalPorts` on macOS.
 
 `localhost` and names under `.localhost` resolve to loopback (or an allow-listed literal) and nothing else.
 

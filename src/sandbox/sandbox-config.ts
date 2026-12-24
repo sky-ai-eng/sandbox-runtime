@@ -741,6 +741,15 @@ export const NetworkConfigSchema = z.strictObject({
         'on localhost becomes reachable, including any local proxy or ' +
         'forwarder that would carry traffic off the machine.',
     ),
+  allowLocalPorts: z
+    .array(z.number().int().min(1).max(65535))
+    .optional()
+    .describe(
+      'macOS: ports on localhost that sandboxed commands may connect to ' +
+        'directly. Does not allow binding or accepting. Whatever listens on ' +
+        'such a port runs outside the sandbox, so a proxy or forwarder there ' +
+        'carries traffic past the domain rules. Windows and Linux: ignored.',
+    ),
   allowMachLookup: z
     .array(
       z.string().refine(

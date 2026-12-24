@@ -69,6 +69,7 @@ export interface MacOSSandboxParams {
   allowUnixSockets?: string[]
   allowAllUnixSockets?: boolean
   allowLocalBinding?: boolean
+  allowLocalPorts?: number[]
   allowMachLookup?: string[]
   readConfig: FsReadRestrictionConfig | undefined
   writeConfig: FsWriteRestrictionConfig | undefined
@@ -1502,6 +1503,7 @@ function generateSandboxProfile({
   allowUnixSockets,
   allowAllUnixSockets,
   allowLocalBinding,
+  allowLocalPorts = [],
   allowMachLookup,
   allowPty,
   allowGitConfig = false,
@@ -1522,6 +1524,7 @@ function generateSandboxProfile({
   allowUnixSockets?: string[]
   allowAllUnixSockets?: boolean
   allowLocalBinding?: boolean
+  allowLocalPorts?: number[]
   allowMachLookup?: string[]
   allowPty?: boolean
   allowGitConfig?: boolean
@@ -1752,6 +1755,9 @@ function generateSandboxProfile({
       profile.push('(allow network-inbound (local ip "*:*"))')
       profile.push('(allow network-outbound (remote ip "localhost:*"))')
     }
+    for (const port of allowLocalPorts) {
+      profile.push(`(allow network-outbound (remote ip "localhost:${port}"))`)
+    }
     // Unix domain sockets for local IPC (SSH agent, Docker, Gradle, etc.)
     // Three separate operations must be allowed:
     // 1. system-socket: socket(AF_UNIX, ...) syscall — creates the socket fd (no path context)
@@ -1904,6 +1910,7 @@ export function wrapCommandWithSandboxMacOS(
     allowUnixSockets,
     allowAllUnixSockets,
     allowLocalBinding,
+    allowLocalPorts,
     allowMachLookup,
     readConfig,
     writeConfig,
@@ -1983,6 +1990,7 @@ export function wrapCommandWithSandboxMacOS(
     allowUnixSockets,
     allowAllUnixSockets,
     allowLocalBinding,
+    allowLocalPorts,
     allowMachLookup,
     allowPty,
     allowGitConfig,
@@ -2010,9 +2018,10 @@ export function wrapCommandWithSandboxMacOS(
   //   env vars above, so the agent translates them into system properties
   //   plus an Authenticator for the proxy credential at JVM start.
   // - -Djava.net.preferIPv4Stack=true whenever the profile lets the child
-  //   reach loopback at all (the proxy ports, or allowLocalBinding's
-  //   localhost:*): Seatbelt's (remote ip "localhost:N") filter matches
-  //   127.0.0.1 and ::1 but not the IPv4-mapped IPv6 form ::ffff:127.0.0.1.
+  //   reach loopback at all (the proxy ports, allowLocalPorts, or
+  //   allowLocalBinding's localhost:*): Seatbelt's (remote ip "localhost:N")
+  //   filter matches 127.0.0.1 and ::1 but not the IPv4-mapped IPv6 form
+  //   ::ffff:127.0.0.1.
   //   Modern Java defaults to AF_INET6 dual-stack sockets, so a Java client
   //   connecting to 127.0.0.1 reaches the kernel as ::ffff:127.0.0.1 and is
   //   denied ("Operation not permitted") — including its connect to the
@@ -2025,6 +2034,7 @@ export function wrapCommandWithSandboxMacOS(
   const loopbackReachable =
     needsNetworkRestriction &&
     (allowLocalBinding ||
+      (allowLocalPorts?.length ?? 0) > 0 ||
       httpProxyPort !== undefined ||
       socksProxyPort !== undefined)
   const javaToolOptions = buildJavaToolOptions({

@@ -8,7 +8,7 @@ None. `sandbox-exec` is part of macOS.
 
 ## Network
 
-The profile allows connections only to the localhost port where the proxies listen. `network.allowLocalBinding` also lets the command bind and accept on any local port, and connect to `localhost` on any port, without going through the proxy.
+The profile allows connections only to the localhost port where the proxies listen. `network.allowLocalBinding` also lets the command bind and accept on any local port, and connect to `localhost` on any port, without going through the proxy. `network.allowLocalPorts` opens connecting to the ports it lists, and nothing else.
 
 ## Paths
 
