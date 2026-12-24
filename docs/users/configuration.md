@@ -93,3 +93,4 @@ Each entry in `credentials.envVars` and `credentials.files` has a `mode`: `"deny
 
 - **When nothing matches:** if `extract` or `decode` finds nothing to mask, `onExtractNoMatch` decides: `"warn"` (the default) leaves the value readable and prints a warning, `"deny"` withholds it, and `"error"` fails the wrap.
 - **Directories and binary files:** they cannot be masked. An entry with `extract` or `decode` follows `onExtractNoMatch`, and any other is denied with a warning.
+- **After `updateConfig`:** a credential that was removed, denied, or given fewer `injectHosts` stops being injected there, for running commands too. One that stays keeps its sentinel.

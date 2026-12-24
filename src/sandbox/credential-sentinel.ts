@@ -46,6 +46,8 @@ interface SentinelEntry {
   readonly sentinel: string
   realValue: string
   injectHosts: readonly string[]
+  /** See {@link SentinelRegistry.registeringInstalled}. */
+  installed: boolean
 }
 
 /**
@@ -67,6 +69,12 @@ export class SentinelRegistry {
   // keeps the substring fast path in substituteInString() valid. A
   // caller-minted sentinel (e.g. a JWT-shaped fake) clears it.
   private allSentinelsPrefixed = true
+
+  /**
+   * Whether what registers now comes from the session's configuration, which
+   * {@link revokeInstalled} takes back, and not from one command's own.
+   */
+  registeringInstalled = false
 
   /**
    * Return the sentinel for the credential named `name`, minting a fresh one
@@ -127,12 +135,19 @@ export class SentinelRegistry {
     if (existing !== undefined) {
       existing.realValue = realValue
       existing.injectHosts = injectHosts
+      existing.installed ||= this.registeringInstalled
       return existing.sentinel
     }
     if (!sentinel.startsWith(SENTINEL_PREFIX)) {
       this.allSentinelsPrefixed = false
     }
-    const entry: SentinelEntry = { name, sentinel, realValue, injectHosts }
+    const entry: SentinelEntry = {
+      name,
+      sentinel,
+      realValue,
+      injectHosts,
+      installed: this.registeringInstalled,
+    }
     this.byName.set(name, entry)
     this.bySentinel.set(sentinel, entry)
     return sentinel
@@ -187,6 +202,22 @@ export class SentinelRegistry {
   /** Number of registered sentinels. */
   get size(): number {
     return this.bySentinel.size
+  }
+
+  /**
+   * Stop injecting every credential the session's configuration registered,
+   * and return their sentinels. The entries stay, so a credential that is
+   * registered again keeps the sentinel running commands hold.
+   */
+  revokeInstalled(): string[] {
+    const revoked: string[] = []
+    for (const e of this.byName.values()) {
+      if (!e.installed) continue
+      e.injectHosts = []
+      e.installed = false
+      revoked.push(e.sentinel)
+    }
+    return revoked
   }
 
   /** Drop every mapping. Called on session teardown. */

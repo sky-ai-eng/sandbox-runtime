@@ -874,6 +874,181 @@ describe.if(isLinux)(
 )
 
 /**
+ * updateConfig() while a command runs: the command holds its placeholders
+ * throughout, and what the proxy injects for them follows the configuration.
+ */
+describe.if(isLinux)('updateConfig and masked credentials', () => {
+  const REAL = { SRT_TEST_UPD_A: 'real-secret-a', SRT_TEST_UPD_B: 'real-b' }
+  const MASK_A = { name: 'SRT_TEST_UPD_A', mode: 'mask' } as const
+  const MASK_B = { name: 'SRT_TEST_UPD_B', mode: 'mask' } as const
+
+  let upstream: Server
+  let port: number
+  let headers: IncomingHttpHeaders = {}
+
+  const config = (
+    envVars: NonNullable<SandboxRuntimeConfig['credentials']>['envVars'],
+    allowedDomains = ['localhost'],
+  ): SandboxRuntimeConfig => ({
+    network: { allowedDomains, deniedDomains: [] },
+    filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+    credentials: { envVars, allowPlaintextInject: true },
+  })
+
+  /** A sandboxed command that makes one request with A and B when asked. */
+  async function startCommand(customConfig?: Partial<SandboxRuntimeConfig>) {
+    const wrapped = await SandboxManager.wrapWithSandbox(
+      `while read -r _; do curl -sS --noproxy '' --max-time 10 ` +
+        `-H "X-A: $SRT_TEST_UPD_A" -H "X-B: $SRT_TEST_UPD_B" ` +
+        `http://localhost:${port}/ 2>&1; echo; done`,
+      undefined,
+      customConfig,
+    )
+    const child = spawn(wrapped, { shell: true })
+    let out = ''
+    child.stdout.setEncoding('utf8').on('data', (c: string) => (out += c))
+    return {
+      async request() {
+        headers = {}
+        out = ''
+        child.stdin.write('go\n')
+        const deadline = Date.now() + 10_000
+        while (!out.includes('\n') && Date.now() < deadline) {
+          await new Promise(r => setTimeout(r, 10))
+        }
+        expect(out).toBe('ok\n')
+        return { a: headers['x-a'], b: headers['x-b'] }
+      },
+      async stop() {
+        const closed = new Promise(r => child.once('close', r))
+        child.stdin.end()
+        await closed
+      },
+    }
+  }
+
+  beforeAll(async () => {
+    Object.assign(process.env, REAL)
+    upstream = createHttpServer((req, res) => {
+      headers = req.headers
+      res.end('ok')
+    })
+    await new Promise<void>(r => upstream.listen(0, '127.0.0.1', r))
+    port = (upstream.address() as AddressInfo).port
+  })
+
+  afterAll(async () => {
+    await SandboxManager.reset()
+    for (const name of Object.keys(REAL)) delete process.env[name]
+    await new Promise<void>(r => upstream.close(() => r()))
+  })
+
+  for (const [what, next] of [
+    ['removed', config([MASK_A])],
+    ['denied', config([MASK_A, { ...MASK_B, mode: 'deny' }])],
+    [
+      'given other hosts',
+      config([MASK_A, { ...MASK_B, injectHosts: ['example.com'] }]),
+    ],
+  ] as const) {
+    test(`a credential ${what} stops being injected, and the other stays`, async () => {
+      await SandboxManager.reset()
+      await SandboxManager.initialize(config([MASK_A, MASK_B]))
+      const command = await startCommand()
+      try {
+        expect(await command.request()).toEqual({
+          a: REAL.SRT_TEST_UPD_A,
+          b: REAL.SRT_TEST_UPD_B,
+        })
+
+        SandboxManager.updateConfig(next)
+        const after = await command.request()
+        expect(after.a).toBe(REAL.SRT_TEST_UPD_A)
+        expect(after.b).toStartWith(SENTINEL_PREFIX)
+
+        // Masked again, it works again for the command that holds it.
+        SandboxManager.updateConfig(config([MASK_A, MASK_B]))
+        expect((await command.request()).b).toBe(REAL.SRT_TEST_UPD_B)
+      } finally {
+        await command.stop()
+      }
+    }, 30000)
+  }
+
+  test('without injectHosts, a credential follows allowedDomains', async () => {
+    await SandboxManager.reset()
+    const both = ['localhost', '127.0.0.1']
+    await SandboxManager.initialize(config([MASK_A], both))
+    await SandboxManager.wrapWithSandbox('true')
+    const reg = SandboxManager.getSentinelRegistry()
+    expect(reg.namesInjectableAt('127.0.0.1', eq)).toEqual([MASK_A.name])
+    SandboxManager.updateConfig(config([MASK_A], ['localhost']))
+    expect(reg.namesInjectableAt('127.0.0.1', eq)).toEqual([])
+    expect(reg.namesInjectableAt('localhost', eq)).toEqual([MASK_A.name])
+  })
+
+  test("a command's own credentials survive an update", async () => {
+    await SandboxManager.reset()
+    await SandboxManager.initialize(config([MASK_A]))
+    const command = await startCommand(config([MASK_B]))
+    try {
+      SandboxManager.updateConfig(config([]))
+      expect((await command.request()).b).toBe(REAL.SRT_TEST_UPD_B)
+    } finally {
+      await command.stop()
+    }
+  }, 30000)
+
+  test('an AWS pair goes with its access key id', async () => {
+    const env = {
+      AWS_ACCESS_KEY_ID: process.env.AWS_ACCESS_KEY_ID,
+      AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
+    }
+    process.env.AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'
+    process.env.AWS_SECRET_ACCESS_KEY = 'wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLE'
+    try {
+      const aws = config([
+        { name: 'AWS_ACCESS_KEY_ID', mode: 'mask' },
+        { name: 'AWS_SECRET_ACCESS_KEY', mode: 'mask' },
+      ])
+      await SandboxManager.reset()
+      await SandboxManager.initialize(aws)
+      await SandboxManager.wrapWithSandbox('true')
+      const pairs = SandboxManager.getAwsPairRegistry()
+      expect(pairs.size).toBe(1)
+      SandboxManager.updateConfig(aws)
+      expect(pairs.size).toBe(1)
+      SandboxManager.updateConfig(config([MASK_A]))
+      expect(pairs.size).toBe(0)
+    } finally {
+      for (const [name, value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    }
+  })
+
+  test('nothing is injected after an update that no wrap can use', async () => {
+    await SandboxManager.reset()
+    await SandboxManager.initialize(config([MASK_A]))
+    await SandboxManager.wrapWithSandbox('true')
+    const reg = SandboxManager.getSentinelRegistry()
+    SandboxManager.updateConfig(
+      config([
+        { ...MASK_B, extract: 'absent=(.)', onExtractNoMatch: 'error' },
+        MASK_A,
+      ]),
+    )
+    expect(reg.namesInjectableAt('localhost', eq)).toEqual([])
+    let refused: unknown
+    await SandboxManager.wrapWithSandbox('true').catch((e: unknown) => {
+      refused = e
+    })
+    expect(String(refused)).toContain('onExtractNoMatch: "error"')
+  })
+})
+
+/**
  * Env-var masking with decode: "jwt" — the variable's whole value is a JWT
  * and the sandbox sees a JWT-shaped fake instead of the bare fake_value_
  * sentinel, so token-parsing clients keep working.

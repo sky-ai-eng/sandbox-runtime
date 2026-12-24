@@ -76,6 +76,11 @@ export class AwsPairRegistry {
     return this.bySentinel.get(accessKeyIdSentinel)
   }
 
+  /** Drop the pair keyed on this access-key-id sentinel, if there is one. */
+  delete(accessKeyIdSentinel: string): void {
+    this.bySentinel.delete(accessKeyIdSentinel)
+  }
+
   get size(): number {
     return this.bySentinel.size
   }

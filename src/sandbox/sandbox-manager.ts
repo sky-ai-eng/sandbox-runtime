@@ -2107,6 +2107,8 @@ function getCredentialRestrictions(
     }
   }
 
+  sentinelRegistry.registeringInstalled = credentials === config?.credentials
+
   const denyReadPaths = getCredentialDenyReadPaths(credentials)
 
   // Default injectHosts (= allowedDomains) is host-scoped: drop any
@@ -3616,6 +3618,11 @@ function getConfig(): SandboxRuntimeConfig | undefined {
  * wrap time. Call reset() + initialize() to apply a new
  * filesystem config.
  *
+ * What the proxy injects is applied live: a masked credential that
+ * `newConfig` removes, denies, or gives fewer hosts stops being injected
+ * there for running commands too, and one it keeps keeps its placeholder.
+ * What one command was given in its own `customConfig.credentials` stays.
+ *
  * @param newConfig - The new configuration to use
  */
 function updateConfig(newConfig: SandboxRuntimeConfig): void {
@@ -3662,12 +3669,38 @@ function updateConfig(newConfig: SandboxRuntimeConfig): void {
   config.network.filterRequest = filterRequest
   configInstalls++
   resolvedAddressGuard = nextGuard
+  updateInjectedCredentials()
   // Re-resolve parent proxy so hot-reload picks up changes. Note: the proxy
   // servers capture `parentProxy` by value at creation, so changes here take
   // effect only on re-initialize. This keeps the state consistent for the
   // next initialize() call.
   parentProxy = resolveParentProxy(newConfig.network.parentProxy)
   logForDebugging('Sandbox configuration updated')
+}
+
+/**
+ * Bring what the proxy injects in line with the installed config: revoke
+ * all the config before it registered, then register what this one masks.
+ */
+function updateInjectedCredentials(): void {
+  const revoked = sentinelRegistry.revokeInstalled()
+  // No command holds a placeholder yet; the first wrap registers them.
+  if (revoked.length === 0) return
+  for (const sentinel of revoked) awsPairRegistry.delete(sentinel)
+  try {
+    getCredentialRestrictions(
+      config?.credentials,
+      config?.network.allowedDomains,
+    )
+  } catch (error) {
+    // onExtractNoMatch: "error" is thrown by every wrap too, for the caller
+    // to see there. What was not registered again stays revoked.
+    logForDebugging(
+      `updateConfig: masked credentials are not injected until the config ` +
+        `is fixed: ${error instanceof Error ? error.message : String(error)}`,
+      { level: 'error' },
+    )
+  }
 }
 
 /**
