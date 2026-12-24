@@ -211,6 +211,9 @@ function parseParentTunnel(
     throw new Error(
       '--parent-proxy needs http://<host:port> or https://<host:port>, with no user or path',
     )
+  // Such as an unset shell variable. No file can turn up at this path later.
+  if (tokenFile === '')
+    throw new Error('--parent-proxy-token-file was given an empty path')
   if (
     tokenFile !== undefined &&
     url.protocol === 'http:' &&

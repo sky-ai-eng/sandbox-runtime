@@ -624,6 +624,10 @@ describe.skipIf(BUN_TOO_OLD || process.platform === 'win32')(
         '--parent-proxy http://proxy.invalid --parent-proxy-token-file token',
         '--parent-proxy-token-file needs an https or loopback',
       ],
+      [
+        '--parent-proxy https://proxy.invalid --parent-proxy-token-file=',
+        '--parent-proxy-token-file was given an empty path',
+      ],
       ['--parent-proxy https://proxy.invalid', '--parent-proxy needs --ca-fd'],
     ])('%s stops the start', (flags, reason) => {
       const { status, stderr } = spawnSync(

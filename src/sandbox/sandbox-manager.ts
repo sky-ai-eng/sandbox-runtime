@@ -3106,7 +3106,9 @@ async function wrapWithSandboxOnce(
         allowUnixSockets: getAllowUnixSockets(),
         allowAllUnixSockets: getAllowAllUnixSockets(),
         allowLocalBinding: getAllowLocalBinding(),
-        allowLocalPorts: config?.network?.allowLocalPorts,
+        allowLocalPorts:
+          customConfig?.network?.allowLocalPorts ??
+          config?.network?.allowLocalPorts,
         allowMachLookup: getAllowMachLookup(),
         ignoreViolations: getIgnoreViolations(),
         allowPty,

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { type AddressInfo, createServer } from 'node:net'
 import { wrapCommandWithSandboxMacOS } from '../../src/sandbox/macos-sandbox-utils.js'
+import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 import { isMacOS } from '../helpers/platform.js'
 
 function runInSandbox(
@@ -141,5 +142,38 @@ describe.if(isMacOS)('macOS Seatbelt allowLocalBinding', () => {
         server.close()
       }
     })
+
+    it("a command's own allowLocalPorts replace the session's", async () => {
+      const server = createServer().listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const { port } = server.address() as AddressInfo
+      const network = { allowedDomains: [], deniedDomains: [] }
+      const run = async (allowLocalPorts?: number[]) =>
+        spawnSync(
+          await SandboxManager.wrapWithSandbox(
+            `python3 -c "${connectTCP('127.0.0.1', port)}"`,
+            undefined,
+            allowLocalPorts && { network: { ...network, allowLocalPorts } },
+          ),
+          { shell: true, encoding: 'utf8', timeout: 10000 },
+        )
+      const start = (allowLocalPorts: number[]) =>
+        SandboxManager.initialize({
+          network: { ...network, allowLocalPorts },
+          filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+        })
+      try {
+        await start([port])
+        expect((await run()).stdout).toContain('CONNECTED')
+        expect((await run([])).stderr).toContain('Operation not permitted')
+        await SandboxManager.reset()
+        await start([])
+        expect((await run()).stderr).toContain('Operation not permitted')
+        expect((await run([port])).stdout).toContain('CONNECTED')
+      } finally {
+        await SandboxManager.reset()
+        server.close()
+      }
+    }, 60_000)
   })
 })
