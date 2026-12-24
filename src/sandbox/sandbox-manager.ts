@@ -140,7 +140,7 @@ import {
   MACOS_DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
 } from './sandbox-utils.js'
 import { ownInstallWarning } from './own-files.js'
-import { noteCommandWrites } from './host-programs.js'
+import { noteSessionWrites, plainShells } from './host-programs.js'
 import { removeSocketDir, socketDirs } from './socket-dirs.js'
 import {
   SandboxViolationStore,
@@ -1327,16 +1327,7 @@ async function initializeSteps(
       : undefined
 
   // Before anything is looked for on PATH, which starts with the dependencies.
-  if (getPlatform() !== 'windows') {
-    try {
-      noteCommandWrites(
-        runtimeConfig.filesystem.disabled ? undefined : getFsWriteConfig(),
-      )
-    } catch {
-      // Paths that cannot be read are refused at the wrap. Until then every
-      // path this user can write counts as one a command may.
-    }
-  }
+  noteConfigWrites()
 
   // Check dependencies
   const deps = await checkDependenciesAsync(undefined, {
@@ -1954,6 +1945,7 @@ function checkDependenciesCommon():
       seccompConfig: config?.seccomp,
       bwrapPath: config?.bwrapPath,
       socatPath: config?.socatPath,
+      allowAllUnixSockets: getAllowAllUnixSockets(),
     })
     errors.push(...linuxDeps.errors)
     warnings.push(...linuxDeps.warnings)
@@ -2384,6 +2376,18 @@ function getFsReadConfig(): FsReadRestrictionConfig {
       config.filesystem.denyRead,
       config.filesystem.allowRead,
     ),
+  }
+}
+
+/** Has program lookups go by the write paths of the configuration there is. */
+function noteConfigWrites(): void {
+  if (getPlatform() === 'windows') return
+  try {
+    noteSessionWrites(
+      config?.filesystem.disabled ? undefined : getFsWriteConfig(),
+    )
+  } catch {
+    // Paths that cannot be read are refused at the wrap.
   }
 }
 
@@ -2944,10 +2948,6 @@ async function wrapWithSandboxOnce(
         customConfig?.filesystem?.denyWrite ?? config?.filesystem.denyWrite,
       ),
     }
-    writeConfig.literalDenyWithinAllow = [
-      ...(writeConfig.literalDenyWithinAllow ?? []),
-      ...socketDirs(),
-    ]
     // For a caller that never reads checkDependencies(), the CLI among them.
     if (!ownInstallLogged) {
       ownInstallLogged = true
@@ -3079,6 +3079,15 @@ async function wrapWithSandboxOnce(
   // while the network is still being initialized, can replace it between the
   // walk and this check, and the wrap then starts over once more.
   if (movedOn()) return startOver()
+
+  // Not before the wait above: a wrap that starts while initialize() runs finds
+  // no directory of theirs yet, and its command would have them to write.
+  if (writeConfig) {
+    writeConfig.literalDenyWithinAllow = [
+      ...(writeConfig.literalDenyWithinAllow ?? []),
+      ...socketDirs(),
+    ]
+  }
 
   // Check custom config to allow pseudo-terminal (can be applied dynamically)
   const allowPty = customConfig?.allowPty ?? config?.allowPty
@@ -3214,10 +3223,10 @@ async function wrapWithSandboxOnce(
  * — the sandboxed child gets a fresh `srt-sandbox` profile env with
  * only the `--env` overlay baked into `argv` (see
  * {@link wrapCommandWithSandboxWindows}). On
- * macOS/Linux `argv` is `['/bin/sh', '-c', <wrapWithSandbox result>]`
- * (proxy env is baked into that command, and so is `binShell`) and `env` is
- * the unchanged `process.env`, so callers can spawn uniformly across
- * platforms.
+ * macOS/Linux `argv` is a shell of this package's choice that runs the
+ * {@link wrapWithSandbox} result (proxy env is baked into that command, and so
+ * is `binShell`) and `env` is the unchanged `process.env`, so callers can spawn
+ * uniformly across platforms.
  *
  * @param cwd the working directory the caller will spawn the result
  *   with. On Windows the child's cwd is whatever the caller passes
@@ -3421,8 +3430,9 @@ async function wrapWithSandboxArgv(
   // whatever a command left on PATH under that name. It only starts the
   // sandbox, which runs the command with `binShell`. A command that needed no
   // sandbox comes back as it was, for `binShell` itself.
-  const shell = wrapped === command ? (binShell ?? '/bin/bash') : '/bin/sh'
-  return { argv: [shell, '-c', wrapped], env: process.env }
+  const shell =
+    wrapped === command ? [binShell ?? '/bin/bash', '-c'] : plainShells()[0]!
+  return { argv: [...shell, wrapped], env: process.env }
 }
 
 /**
@@ -3677,6 +3687,7 @@ function updateConfig(newConfig: SandboxRuntimeConfig): void {
   config = structuredClone({ ...newConfig, network: rest })
   config.network.filterRequest = filterRequest
   configInstalls++
+  noteConfigWrites()
   resolvedAddressGuard = nextGuard
   // Re-resolve parent proxy so hot-reload picks up changes. Note: the proxy
   // servers capture `parentProxy` by value at creation, so changes here take

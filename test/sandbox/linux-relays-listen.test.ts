@@ -72,7 +72,7 @@ describe.if(isLinux && bwrapCanNamespaceNetwork() && has('socat'))(
         uptime = '/proc/uptime',
         ...rest
       }: {
-        /** The shell that is `/bin/sh`, where that is not this host's own. */
+        /** The shell that is `/bin/sh` on a host with no bash to use. */
         sh?: string
         command?: string
         /** A directory put first on the PATH the sandbox starts with. */
@@ -95,9 +95,10 @@ describe.if(isLinux && bwrapCanNamespaceNetwork() && has('socat'))(
         ...rest,
       })
       const started = performance.now()
-      expect(wrapped).toContain(' -- /bin/sh -c ')
+      const relayShell = / -- \S+bash --norc --posix -c /
+      expect(wrapped).toMatch(relayShell)
       const line = wrapped
-        .replace(' -- /bin/sh -c ', ` -- ${sh ? asSh(sh) : '/bin/sh'} -c `)
+        .replace(relayShell, found => (sh ? ` -- ${asSh(sh)} -c ` : found))
         .replace(/\/proc\/uptime/g, uptime)
       const result = spawnSync(line, {
         shell: true,

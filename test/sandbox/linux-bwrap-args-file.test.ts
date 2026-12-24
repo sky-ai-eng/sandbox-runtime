@@ -277,7 +277,7 @@ describe.if(isLinux)('bwrap --args for over-long profiles', () => {
     expect(before).toContain('--new-session')
     expect(before).not.toContain('--ro-bind /dev/null')
     // What followed the mounts still follows them.
-    expect(after).toMatch(/--unshare-pid .* -- \S+ -c /s)
+    expect(after).toMatch(/--unshare-pid .* -- (\S+ )+-c /s)
   })
 
   it('switches to the file exactly where one argument would come within 4 KiB of the cap', async () => {

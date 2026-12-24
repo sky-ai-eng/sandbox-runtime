@@ -2056,8 +2056,6 @@ export function wrapCommandWithSandboxMacOS(
     return command
   }
 
-  noteCommandWrites(writeConfig)
-
   // Both correlation carriers (seatbelt log tag, proxy username) encode
   // the attribution key, which is the caller's commandId when the
   // executed string differs from the one violations are looked up by.
@@ -2236,6 +2234,8 @@ export function wrapCommandWithSandboxMacOS(
     }`,
   )
 
+  // Last: a wrap that throws has no command to write anything.
+  noteCommandWrites(writeConfig)
   return wrappedCommand
 }
 

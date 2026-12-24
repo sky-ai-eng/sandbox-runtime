@@ -1,5 +1,5 @@
 import * as fs from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { getPlatform } from '../utils/platform.js'
 import { realPathOf, wayTo } from '../utils/real-path.js'
 import { searchPath, whichSync } from '../utils/which.js'
@@ -24,24 +24,55 @@ import type { FsWriteRestrictionConfig } from './sandbox-schemas.js'
  */
 
 /**
- * Every path a command of this process may write, as spelled and as resolved.
- * All of them, not those of the wrap at hand: a command with a configuration
- * of its own leaves behind what it wrote. Undefined until one is known.
+ * Every path a command of this process may write, as spelled and as resolved,
+ * with how many of the configurations that count let it. All of them, not only
+ * that of the wrap at hand: a command with a configuration of its own leaves
+ * behind what it wrote.
  */
-let commandWrites: Set<string> | undefined
+const commandWrites = new Map<string, number>()
 
-/** Adds what `config` lets a command write. Undefined is a wrap with no
- * write restrictions, which protects nothing from its command. */
+/** How many configurations count. With none, no write path is known. */
+let configsNoted = 0
+
+/**
+ * Counts what `config` lets a command write, until the function it returns is
+ * called. For a configuration that has wrapped a command that is never.
+ * Undefined is a wrap with no write restrictions, which protects nothing from
+ * its command.
+ */
 export function noteCommandWrites(
   config: FsWriteRestrictionConfig | undefined,
-): void {
-  const roots = (config ? writeRootsOf(config) : []).flatMap(root =>
-    // Only Seatbelt takes a pattern. It is judged by the directory it is in.
-    getPlatform() === 'macos' && containsGlobChars(root)
-      ? [globPatternBaseDir(normalizePathForSandbox(root)) || '/']
-      : pathSpellings(normalizePathForSandbox(root, { literal: true })),
+): () => void {
+  const roots = new Set(
+    (config ? writeRootsOf(config) : []).flatMap(root =>
+      // Only Seatbelt takes a pattern. It is judged by the directory it is in.
+      getPlatform() === 'macos' && containsGlobChars(root)
+        ? [globPatternBaseDir(normalizePathForSandbox(root)) || '/']
+        : pathSpellings(normalizePathForSandbox(root, { literal: true })),
+    ),
   )
-  commandWrites = new Set([...(commandWrites ?? []), ...roots])
+  const count = (by: 1 | -1): void => {
+    configsNoted += by
+    for (const root of roots) {
+      const left = (commandWrites.get(root) ?? 0) + by
+      if (left > 0) commandWrites.set(root, left)
+      else commandWrites.delete(root)
+    }
+  }
+  count(1)
+  return () => count(-1)
+}
+
+let dropSessionWrites = (): void => {}
+
+/** Counts what the session's configuration lets a command write, in place of
+ * the one before it, which may never have wrapped a command. */
+export function noteSessionWrites(
+  config: FsWriteRestrictionConfig | undefined,
+): void {
+  const drop = noteCommandWrites(config)
+  dropSessionWrites()
+  dropSessionWrites = drop
 }
 
 /** Where the system keeps its programs. A command that may write these has
@@ -67,17 +98,23 @@ function changeable(name: string, root: string): boolean {
   }
 }
 
+/** Every name the kernel goes through to `program`: each link on the way, and
+ * the real path. */
+export function namesOnTheWay(program: string): string[] {
+  const names: string[] = []
+  wayTo(resolve(program), link => names.push(link))
+  names.push(realPathOf(program))
+  return names
+}
+
 /** Whether a sandboxed command could have put `candidate` where it is, or
  * could put something else there. */
 function commandCouldWrite(candidate: string): boolean {
   try {
-    // Every link the kernel follows, each of which could be pointed elsewhere.
-    const names: string[] = []
-    wayTo(resolve(candidate), link => names.push(link))
-    names.push(realPathOf(candidate))
     // Before any write path is known, that is anywhere this user can write.
-    const roots = [...(commandWrites ?? ['/'])]
-    return names.some(
+    const roots = configsNoted > 0 ? [...commandWrites.keys()] : ['/']
+    // A link could be pointed elsewhere.
+    return namesOnTheWay(candidate).some(
       name =>
         !SYSTEM_PROGRAM_DIRS.some(
           dir => name === dir || dirname(name) === dir,
@@ -95,12 +132,60 @@ export function findHostProgram(name: string): string | null {
   return whichSync(name, candidate => !commandCouldWrite(candidate))
 }
 
-/** `PATH` without the directories a sandboxed command could write, for a
- * program that looks others up. */
-export function hostSearchPath(): string {
+/** What npm, or the version manager that stands in for it, is run by, and
+ * which npm it goes on to. */
+const NPM_NEEDS = ['npm', 'node', 'bash', 'sh']
+
+/**
+ * `PATH` for npm, which looks others up on it: without the directories a
+ * sandboxed command could write, or whose `node` it could have written. A
+ * directory it cannot write can hold a link into one it can.
+ */
+export function searchPathForNpm(): string {
   return searchPath()
-    .filter(dir => !commandCouldWrite(dir))
+    .filter(
+      dir =>
+        !commandCouldWrite(dir) &&
+        NPM_NEEDS.map(name => whichSync(join(dir, name))).every(
+          program => program === null || !commandCouldWrite(program),
+        ),
+    )
     .join(':')
+}
+
+/**
+ * The npm, or the `node` it needs, that is on `PATH` and is not used because a
+ * sandboxed command could have written it. Null where there is none, and before
+ * the write paths are known.
+ */
+export function refusedNpm(): string | null {
+  if (configsNoted === 0) return null
+  const npm = whichSync('npm')
+  if (npm === null) return null
+  if (findHostProgram('npm') !== npm) return npm
+  return findHostProgram('node') === null ? whichSync('node') : null
+}
+
+/**
+ * The shells for a script of this package's own, best first, each with the
+ * arguments its script goes after. They read no start-up file.
+ *
+ * THREAT: what these run is outside the sandbox, or inside it before the
+ * seccomp filter is on, and a command may have written the start-up files.
+ * bash reads `$BASH_ENV`, which `--posix` ends, and `~/.bashrc` where its
+ * input is a socket, as a child of Node's has, or `$SSH_CLIENT` is set, which
+ * takes `--norc`.
+ *
+ * bash is preferred because a dash passes on no variable whose name is not an
+ * identifier of the shell's: `INPUT_REPO-TOKEN`, an exported function. Not
+ * `bash -p`, which drops the options of an exported `SHELLOPTS`.
+ */
+export function plainShells(): string[][] {
+  const bash = findHostProgram('bash')
+  return [
+    ...(bash === null ? [] : [[bash, '--norc', '--posix', '-c']]),
+    ['/bin/sh', '-c'],
+  ]
 }
 
 /** A program {@link findHostProgram} looks for, and the setting that names it. */
@@ -136,7 +221,7 @@ function describeMissing({ name, label, setting }: NamedHostProgram): string {
 /** What is wrong with `program`, or null. One that is there is not refused
  * before the write paths are known, though it is not started either. */
 export function hostProgramError(program: NamedHostProgram): string | null {
-  const there = commandWrites === undefined ? whichSync : findHostProgram
+  const there = configsNoted === 0 ? whichSync : findHostProgram
   return there(program.name) === null ? describeMissing(program) : null
 }
 

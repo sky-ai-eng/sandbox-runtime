@@ -376,8 +376,11 @@ describe.if(isLinux)(
 
     // ---- from the configuration to the wrap -----------------------------
 
-    // On the helper's own command line, which holds against a shell start-up
-    // file the caller's environment names (see helperEnvironmentPrefix).
+    /** What the wrap ends its environment with. The helper comes next, so no
+     * shell start-up file the caller's environment names can change it. */
+    const handed = (said: 0 | 1): string =>
+      `--setenv SRT_ALLOW_NESTED_USERNS ${said} -- ${APPLY_SECCOMP} `
+
     it.if(APPLY_SECCOMP !== null)(
       'SandboxManager hands the option from its configuration to the wrap',
       async () => {
@@ -392,11 +395,11 @@ describe.if(isLinux)(
         try {
           SandboxManager.updateConfig(configured(true))
           expect(await SandboxManager.wrapWithSandbox('true')).toContain(
-            `SRT_ALLOW_NESTED_USERNS=1 ${APPLY_SECCOMP}`,
+            handed(1),
           )
           SandboxManager.updateConfig(configured())
           expect(await SandboxManager.wrapWithSandbox('true')).toContain(
-            `SRT_ALLOW_NESTED_USERNS=0 ${APPLY_SECCOMP}`,
+            handed(0),
           )
         } finally {
           // The configuration outlives a reset, and the next file's tests.
@@ -434,16 +437,14 @@ describe.if(isLinux)(
             expect([session, given, await wrapGiven(given)]).toEqual([
               session,
               given,
-              expect.stringContaining(
-                `SRT_ALLOW_NESTED_USERNS=${said} ${APPLY_SECCOMP}`,
-              ),
+              expect.stringContaining(handed(said)),
             ])
           }
           // The one before it leaves nothing behind for the next.
           SandboxManager.updateConfig(configured(false))
           await wrapGiven(true)
           expect(await SandboxManager.wrapWithSandbox('true')).toContain(
-            `SRT_ALLOW_NESTED_USERNS=0 ${APPLY_SECCOMP}`,
+            handed(0),
           )
         } finally {
           // The configuration outlives a reset, and the next file's tests.

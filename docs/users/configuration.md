@@ -87,6 +87,8 @@ Without it, `open`, `osascript`, and anything that scripts other apps fail with 
 
 `argv0` invokes the binary as a multicall binary. `applyPath` is then used as given, with no existence check, and must resolve inside the bubblewrap namespace.
 
+A copy of `srt` that comes without the binary looks for it among npm's global packages. It does not ask an `npm` that a sandboxed command can write, and fails instead: set `applyPath`, or `network.allowAllUnixSockets` to do without the binary.
+
 ### `credentials`
 
 Each entry in `credentials.envVars` and `credentials.files` has a `mode`: `"deny"` withholds the value, and `"mask"` substitutes a sentinel that the proxy swaps for the real value on egress to the entry's `injectHosts` (default: `network.allowedDomains`). Masking requires `network.tlsTerminate` unless `credentials.allowPlaintextInject` opts out. macOS denies a masked file instead of masking it.
