@@ -56,6 +56,7 @@ import type {
 import {
   APPLE_MACH_NAME_PREFIXES,
   type IgnoreViolationsConfig,
+  PROCESS_ARGUMENTS_SYSCTL_PREFIX,
 } from './sandbox-config.js'
 
 export interface MacOSSandboxParams {
@@ -117,6 +118,7 @@ export interface MacOSSandboxParams {
   degradeToDenyPaths?: readonly string[]
   ignoreViolations?: IgnoreViolationsConfig | undefined
   allowPty?: boolean
+  allowSysctlRead?: string[]
   allowGitConfig?: boolean
   allowGitmodules?: boolean
   allowIdeDirectories?: boolean
@@ -1794,6 +1796,7 @@ function generateSandboxProfile({
   allowMachLookup,
   allowMachRegister,
   allowPty,
+  allowSysctlRead,
   allowGitConfig = false,
   allowGitmodules = false,
   allowIdeDirectories = false,
@@ -1816,6 +1819,7 @@ function generateSandboxProfile({
   allowMachLookup?: string[]
   allowMachRegister?: string[]
   allowPty?: boolean
+  allowSysctlRead?: string[]
   allowGitConfig?: boolean
   allowGitmodules?: boolean
   allowIdeDirectories?: boolean
@@ -1960,6 +1964,9 @@ function generateSandboxProfile({
     '  (sysctl-name "hw.memsize")',
     '  (sysctl-name "hw.ncpu")',
     '  (sysctl-name "hw.nperflevels")',
+    // Whether the CPU has NEON. Qt 6.2 to 6.8 ends at startup on Apple Silicon
+    // when the read is refused, according to its source (qsimd.cpp).
+    '  (sysctl-name "hw.optional.neon")',
     '  (sysctl-name "hw.packages")',
     '  (sysctl-name "hw.pagesize_compat")',
     '  (sysctl-name "hw.pagesize")',
@@ -2004,6 +2011,20 @@ function generateSandboxProfile({
     '  (sysctl-name-prefix "machdep.cpu.")',
     '  (sysctl-name-prefix "net.routetable.")',
     ')',
+    ...(allowSysctlRead && allowSysctlRead.length > 0
+      ? [
+          '; User-specified sysctls, by exact name',
+          ...allowSysctlRead.map(
+            name => `(allow sysctl-read (sysctl-name ${escapePath(name)}))`,
+          ),
+          // THREAT: another process's arguments and environment can hold a
+          // secret, such as an exported API key. The process-info deny above
+          // is what refuses that read. This is a second layer, for names that
+          // the configuration schema refuses and initialize(), which does not
+          // run it, lets through.
+          `(deny sysctl-read (sysctl-name-prefix ${escapePath(PROCESS_ARGUMENTS_SYSCTL_PREFIX)}) (with message "${logTag}"))`,
+        ]
+      : []),
     '',
     '; V8 thread calculations',
     '(allow sysctl-write',
@@ -2238,6 +2259,7 @@ export function wrapCommandWithSandboxMacOS(
     maskedFileBinds,
     degradeToDenyPaths,
     allowPty,
+    allowSysctlRead,
     allowGitConfig = false,
     allowGitmodules = false,
     allowIdeDirectories = false,
@@ -2313,6 +2335,7 @@ export function wrapCommandWithSandboxMacOS(
     allowMachLookup,
     allowMachRegister,
     allowPty,
+    allowSysctlRead,
     allowGitConfig,
     allowGitmodules,
     allowIdeDirectories,
