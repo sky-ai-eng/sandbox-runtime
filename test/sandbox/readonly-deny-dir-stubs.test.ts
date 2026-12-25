@@ -121,9 +121,7 @@ describe.if(isLinux)('Deny stubs under a read-only denied directory', () => {
       .slice(lastIndexOfMount(command, '--ro-bind', PROJ, PROJ) + 3)
       .join(' ')
     expect(afterReadOnlyRebind).not.toContain(`/dev/null ${PROJ}/`)
-    expect(afterReadOnlyRebind).not.toMatch(
-      /--ro-bind \S*claude-empty-\S+ \S*\/proj\//,
-    )
+    expect(afterReadOnlyRebind).not.toMatch(/--remount-ro \S*\/proj\//)
   })
 
   it.skipIf(!BWRAP_CAN_NAMESPACE)(

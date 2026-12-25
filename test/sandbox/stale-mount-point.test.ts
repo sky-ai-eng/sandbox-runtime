@@ -9,12 +9,11 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
-  rmdirSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import * as fs from 'fs'
 import * as os from 'node:os'
 import { tmpdir } from 'node:os'
@@ -195,9 +194,7 @@ describe.if(isLinux)('A file at a write-deny path', () => {
 
 /**
  * A denyWrite path whose first MISSING component is an intermediate directory
- * is blocked by binding a read-only empty directory over that component. Both
- * ends of that bind are host state this library owns: the destination bwrap
- * creates, and the source it is bound from.
+ * is blocked by mounting a read-only empty directory over that component.
  */
 describe.if(isLinux)(
   'Mount points for deny paths that do not exist yet',
@@ -210,11 +207,9 @@ describe.if(isLinux)(
     let DOT_CLAUDE: string // the destination both of them land on
 
     const savedCwd = process.cwd()
-    const savedTmpdir = process.env.TMPDIR
     const SENTINEL = 'srt-524-written-through-the-source'
 
     beforeEach(() => {
-      // Drop any source a previous test file left cached in the module.
       cleanupBwrapMountPoints({ force: true })
       BASE = realpathSync(mkdtempSync(join(tmpdir(), 'deny-placeholder-')))
       AREA = join(BASE, 'area')
@@ -222,18 +217,11 @@ describe.if(isLinux)(
       DOT_CLAUDE = join(PROJ, '.claude')
       mkdirSync(PROJ, { recursive: true })
       process.chdir(PROJ)
-      // The sources are minted under os.tmpdir(), which is read from the
-      // environment per call. Point it at BASE, so counting the sources this
-      // file makes cannot see another test file's, a sandboxed session running
-      // on the machine, or an earlier failed run's.
-      process.env.TMPDIR = BASE
     })
 
     afterEach(() => {
       process.chdir(savedCwd)
       cleanupBwrapMountPoints({ force: true })
-      if (savedTmpdir === undefined) delete process.env.TMPDIR
-      else process.env.TMPDIR = savedTmpdir
       // Takes away whatever a test planted under BASE, impostors included.
       rmSync(BASE, { recursive: true, force: true })
     })
@@ -250,70 +238,43 @@ describe.if(isLinux)(
       })
     }
 
-    /**
-     * Like wrap(), but with the temp dir the sources are minted under writable
-     * too: the shape a host $TMPDIR inside a default write path produces
-     * (/tmp/claude is one, and it is the value this library stamps on
-     * sandboxed children).
-     */
-    async function wrapWithWritableTempDir(
-      command = 'echo hello',
-    ): Promise<string> {
-      return wrapCommandWithSandboxLinux({
-        command,
-        needsNetworkRestriction: false,
-        readConfig: { denyOnly: [] },
-        writeConfig: { allowOnly: [AREA, BASE], denyWithinAllow: [] },
-      })
-    }
-
-    /**
-     * The empty directory the LAST mount at `dest` binds from, or undefined
-     * when that mount is not a placeholder of this kind. lastMountAt reads
-     * whole argv words, so a destination the wrapper shell-quotes, or a
-     * profile that went to the argument file, is refused outright instead of
-     * reported as "nothing bound there".
-     */
-    function placeholderSourceAt(
-      command: string,
-      dest: string,
-    ): string | undefined {
-      const [flag, source] = lastMountAt(command, dest)?.split(' ') ?? []
-      return flag === '--ro-bind' && source?.includes('/claude-empty-')
-        ? source
-        : undefined
-    }
-
-    function emptySourceDirs(): string[] {
-      return readdirSync(tmpdir()).filter(n => n.startsWith('claude-empty-'))
-    }
-
-    it('binds one source for every empty-directory mount point, and takes it away with them', async () => {
-      // A source per bind left two directories behind under the temp dir on
-      // every command: only the destination was ever tracked.
-      const sources: string[] = []
-      for (let i = 0; i < 3; i++) {
-        const command = await wrap()
-        const source = placeholderSourceAt(command, DOT_CLAUDE)
-        expect(source).toBeDefined()
-        // .claude/commands and .claude/agents share the missing component
-        // <cwd>/.claude: one destination, one bind, one source.
-        expect(countMounts(command, '--ro-bind', source!, DOT_CLAUDE)).toBe(1)
-        sources.push(source!)
-      }
-      expect(new Set(sources).size).toBe(1)
-      expect(emptySourceDirs()).toEqual([basename(sources[0]!)])
-
-      cleanupBwrapMountPoints({ force: true })
-      expect(emptySourceDirs()).toEqual([])
-
-      // A wrap after the cleanup makes a new one rather than binding a path
-      // that is no longer there.
-      const source = placeholderSourceAt(await wrap(), DOT_CLAUDE)
-      expect(source).toBeDefined()
-      expect(source).not.toBe(sources[0])
-      expect(existsSync(source!)).toBe(true)
+    it('covers a missing directory with an empty one that is not on the host', async () => {
+      // THREAT: what another sandbox writes into a directory on the host would
+      // be in this one's .claude/.
+      const command = await wrap()
+      expect(lastMountAt(command, DOT_CLAUDE)).toBe(`--tmpfs ${DOT_CLAUDE}`)
+      expect(countMounts(command, '--tmpfs', DOT_CLAUDE)).toBe(1)
+      expect(command).toContain(
+        `--tmpfs ${DOT_CLAUDE} --remount-ro ${DOT_CLAUDE} `,
+      )
     })
+
+    it.skipIf(!BWRAP_CAN_NAMESPACE)(
+      'keeps that directory empty, whatever a command inside or a program beside it does',
+      async () => {
+        const inside = await wrap(
+          [],
+          `echo ${BOOTED}; exec 2>/dev/null
+           until [ -e go ]; do sleep 0.05; done
+           mkdir .claude/commands; echo ${SENTINEL} > .claude/x
+           mount -o remount,rw .claude; umount .claude
+           mv .claude aside; rmdir .claude
+           echo "holds: $(ls -A .claude)."`,
+        )
+        const attempt = run(
+          `( until [ -d .claude ]; do sleep 0.05; done
+             mkdir .claude/commands; echo ${SENTINEL} > .claude/commands/x.md
+             touch go ) & ${inside}; wait`,
+          PROJ,
+        )
+
+        expect(attempt.stdout).toBe(`${BOOTED}\nholds: .\n`)
+        expect(readFileSync(join(DOT_CLAUDE, 'commands', 'x.md'), 'utf8')).toBe(
+          `${SENTINEL}\n`,
+        )
+        expect(readdirSync(DOT_CLAUDE)).toEqual(['commands'])
+      },
+    )
 
     it('emits one placeholder per destination, as a directory when the kinds collide', async () => {
       // denyWrite names the missing <cwd>/.claude itself, which asks for a
@@ -321,12 +282,10 @@ describe.if(isLinux)(
       // for a directory at the same destination.
       const command = await wrap([DOT_CLAUDE])
 
-      const source = placeholderSourceAt(command, DOT_CLAUDE)
-      expect(source).toBeDefined()
-      // One bind of the directory form, and no /dev/null one anywhere: the
+      // One mount of the directory form, and no /dev/null one anywhere: the
       // last mount at the destination being the directory form is not on its
       // own enough, an earlier /dev/null bind there is the abort.
-      expect(countMounts(command, '--ro-bind', source!, DOT_CLAUDE)).toBe(1)
+      expect(countMounts(command, '--tmpfs', DOT_CLAUDE)).toBe(1)
       expect(countMounts(command, '--ro-bind', '/dev/null', DOT_CLAUDE)).toBe(0)
     })
 
@@ -350,11 +309,7 @@ describe.if(isLinux)(
           [DOT_CLAUDE],
           `echo ${BOOTED}; mkdir -p ${join(DOT_CLAUDE, 'commands')}; echo rc=$?`,
         )
-        const source = placeholderSourceAt(denyCommand, DOT_CLAUDE)
-        expect(source).toBeDefined()
-        expect(countMounts(denyCommand, '--ro-bind', source!, DOT_CLAUDE)).toBe(
-          1,
-        )
+        expect(countMounts(denyCommand, '--tmpfs', DOT_CLAUDE)).toBe(1)
 
         // The deny still holds, and nothing is left on the host.
         const denied = run(denyCommand, PROJ)
@@ -362,135 +317,6 @@ describe.if(isLinux)(
         expect(denied.stdout).toMatch(/rc=[1-9]/)
         cleanupBwrapMountPoints({ force: true })
         expect(existsSync(DOT_CLAUDE)).toBe(false)
-      },
-    )
-
-    it('reuses the source while it is still our own empty directory', async () => {
-      const first = placeholderSourceAt(await wrap(), DOT_CLAUDE)
-      expect(first).toBeDefined()
-      expect(placeholderSourceAt(await wrap(), DOT_CLAUDE)).toBe(first!)
-    })
-
-    // The source sits under the system temp dir, which sandboxed commands
-    // commonly can write, and bwrap resolves a bind source on the host —
-    // reusing a path that has become something else would publish it at the
-    // placeholder's destination.
-    it.each([
-      [
-        'it has been swapped for a symlink',
-        (p: string) => {
-          const decoy = join(BASE, 'decoy')
-          mkdirSync(decoy, { recursive: true })
-          writeFileSync(join(decoy, 'secret.txt'), 'x\n')
-          rmdirSync(p)
-          symlinkSync(decoy, p)
-        },
-      ],
-      [
-        'something has been written into it',
-        (p: string) => writeFileSync(join(p, 'planted'), ''),
-      ],
-      ['its mode has been widened', (p: string) => chmodSync(p, 0o755)],
-    ])('makes a fresh source when %s', async (_what, tamper) => {
-      const first = placeholderSourceAt(await wrap(), DOT_CLAUDE)!
-      tamper(first)
-
-      const command = await wrap()
-      const second = placeholderSourceAt(command, DOT_CLAUDE)!
-      expect(second).not.toBe(first)
-      // Neither bound over the destination nor pinned: nothing in this wrap
-      // reaches the path that is no longer ours.
-      expect(countMounts(command, '--ro-bind', first, DOT_CLAUDE)).toBe(0)
-      expect(countMounts(command, '--ro-bind', first, first)).toBe(0)
-      expect(lstatSync(second).isSymbolicLink()).toBe(false)
-      expect(readdirSync(second)).toEqual([])
-
-      // What was there is left exactly as found: it is not ours any more.
-      cleanupBwrapMountPoints({ force: true })
-      expect(existsSync(first)).toBe(true)
-    })
-
-    it('keeps one source under a umask that clears the owner write bit', async () => {
-      // mkdtemp asks for 0700 and the umask applies, so under `umask 0200` the
-      // directory it makes is 0500. A revalidation that insists on exactly
-      // 0700 rejects the directory the same call has just made, and every
-      // placeholder mints another one that nothing will remove.
-      const script = join(BASE, 'umask-wrapper.ts')
-      writeFileSync(
-        script,
-        [
-          `import { wrapCommandWithSandboxLinux } from ${JSON.stringify(
-            join(import.meta.dir, '../../src/sandbox/linux-sandbox-utils.ts'),
-          )}`,
-          `process.umask(0o200)`,
-          `for (let i = 0; i < 2; i++) {`,
-          `  console.log(`,
-          `    await wrapCommandWithSandboxLinux({`,
-          `      command: 'true',`,
-          `      needsNetworkRestriction: false,`,
-          `      readConfig: { denyOnly: [] },`,
-          `      writeConfig: { allowOnly: [${JSON.stringify(AREA)}], denyWithinAllow: [] },`,
-          `    }),`,
-          `  )`,
-          `}`,
-        ].join('\n'),
-      )
-      const wrapped = spawnSync(process.execPath, [script], {
-        encoding: 'utf8',
-        timeout: 30000,
-        cwd: PROJ,
-        env: { ...process.env, TMPDIR: BASE },
-      })
-      expect(wrapped.status).toBe(0)
-
-      const [first, second] = wrapped.stdout
-        .split('\n')
-        .filter(line => line.includes('--ro-bind'))
-        .map(line => placeholderSourceAt(line, DOT_CLAUDE))
-      expect(first).toBeDefined()
-      expect(second).toBe(first!)
-    })
-
-    it('pins the source read-only, after every other mount', async () => {
-      const command = await wrap()
-      const source = placeholderSourceAt(command, DOT_CLAUDE)!
-
-      // Last, like the masked-file store's own pin, so nothing emitted after
-      // it can put a writable mount back over the source — neither on the
-      // source nor on a directory above it, which the scan below is for.
-      // countMounts reads argv words and refuses a command whose profile went
-      // to the argument file, so that scan cannot pass for free on one.
-      const pin = `--ro-bind ${source} ${source}`
-      expect(countMounts(command, '--ro-bind', source, source)).toBe(1)
-      const after = command.slice(command.lastIndexOf(pin) + pin.length)
-      expect(after).not.toMatch(/--ro-bind |--bind |--dev-bind |--tmpfs /)
-    })
-
-    it.skipIf(!BWRAP_CAN_NAMESPACE)(
-      'refuses a write into the source from inside the sandbox, so nothing reaches the denied destination',
-      async () => {
-        // With the temp dir writable, the source and the DENIED destination
-        // are the same directory: a write to the source would appear at the
-        // deny, in this sandbox and in every concurrent one sharing it.
-        const source = placeholderSourceAt(
-          await wrapWithWritableTempDir(),
-          DOT_CLAUDE,
-        )!
-        const planted = join(source, 'commands')
-        const command = await wrapWithWritableTempDir(
-          `echo ${BOOTED}; ` +
-            `mkdir -p ${planted} 2>&1; echo "mkdir rc=$?"; ` +
-            `echo ${SENTINEL} > ${join(planted, 'x.md')} 2>&1; ` +
-            `cat ${join(DOT_CLAUDE, 'commands', 'x.md')} 2>&1`,
-        )
-        expect(placeholderSourceAt(command, DOT_CLAUDE)).toBe(source)
-        expect(countMounts(command, '--ro-bind', source, DOT_CLAUDE)).toBe(1)
-
-        const attempt = run(command, PROJ)
-        expect(attempt.stdout).toContain(BOOTED)
-        expect(attempt.stdout).toMatch(/mkdir rc=[1-9]/)
-        expect(attempt.stdout).not.toContain(SENTINEL)
-        expect(readdirSync(source)).toEqual([])
       },
     )
 

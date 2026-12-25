@@ -670,44 +670,6 @@ function makeSocketMountPoints(
   }
 }
 
-// The source of the empty-directory mount points: at most one at a time, made
-// on first use, reused while a sandbox is running, and removed with the mount
-// points — never before, because a live bind's source must stay.
-// generateFilesystemArgs pins it read-only inside every sandbox that uses it.
-let emptyMountSourceDir: string | undefined
-
-function ensureEmptyMountSourceDir(): string {
-  if (emptyMountSourceDir !== undefined) {
-    // Revalidated, not trusted: the path is under the system temp dir, which
-    // sandboxed commands commonly can write, and bwrap resolves a bind source
-    // on the HOST, so a directory swapped for a symlink between two wraps
-    // would publish whatever it points at. Anything that is not our own
-    // private empty directory is left where it is: it is not ours to delete.
-    try {
-      const stat = fs.lstatSync(emptyMountSourceDir)
-      if (
-        stat.isDirectory() &&
-        stat.uid === process.getuid?.() &&
-        (stat.mode & 0o077) === 0 &&
-        fs.readdirSync(emptyMountSourceDir).length === 0
-      ) {
-        return emptyMountSourceDir
-      }
-    } catch {
-      // Gone, or no longer inspectable: make a new one below.
-    }
-    logForDebugging(
-      `[Sandbox Linux] Not reusing the empty-directory mount source, it is gone or no longer our own empty directory: ${emptyMountSourceDir}`,
-    )
-  }
-  emptyMountSourceDir = fs.mkdtempSync(path.join(tmpdir(), 'claude-empty-'))
-  // mkdtemp asks for 0700 but the umask applies, so under `umask 0200` the
-  // directory lands on 0500. Set the mode here rather than let the check
-  // above reject the directory this call has just made.
-  fs.chmodSync(emptyMountSourceDir, 0o700)
-  return emptyMountSourceDir
-}
-
 /**
  * Whether the placeholder of the absent file `dest` is to open as an empty
  * file. Nothing in the sandbox can open /dev/null there: bubblewrap mounts it
@@ -1290,33 +1252,6 @@ export function cleanupBwrapMountPoints(opts?: { force?: boolean }): void {
   bwrapMountPoints.clear()
   socketMountPoints.clear()
   for (const fd of heldSockets.splice(0)) fs.closeSync(fd)
-  if (emptyMountSourceDir !== undefined) {
-    try {
-      // rmdirSync, not a recursive remove: it neither follows a symlink nor
-      // descends, so a path that is no longer our empty directory is left
-      // exactly as found.
-      fs.rmdirSync(emptyMountSourceDir)
-      logForDebugging(
-        `[Sandbox Linux] Cleaned up the empty-directory mount source: ${emptyMountSourceDir}`,
-      )
-      emptyMountSourceDir = undefined
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      if (code === 'ENOTEMPTY') {
-        logForDebugging(
-          `[Sandbox Linux] Left the empty-directory mount source behind, something has written into it: ${emptyMountSourceDir}`,
-        )
-      }
-      // Forget the path only when there is nothing left to remove. ENOTEMPTY,
-      // EACCES and EBUSY (a forced cleanup while a live sandbox still pins the
-      // source) leave it ours to try again; the revalidation on next use
-      // decides whether it can be reused.
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        emptyMountSourceDir = undefined
-      }
-    }
-  }
-
   for (const argsFd of [...bwrapArgsFds]) {
     closeBwrapArgsProfile(argsFd)
   }
@@ -2311,11 +2246,8 @@ async function generateFilesystemArgs(
   const unmakeableDenyDests = new Set<string>()
   // Placeholder dests that get a file as their mount point.
   const absentFileDests = new Set<string>()
-  // The shared empty directory this call's placeholders bind from, resolved at
-  // most once per wrap: resolving again mid-wrap (the cached path having been
-  // tampered with in between) would leave the binds already emitted pointing
-  // at a directory this same call has just judged not ours.
-  let emptySource: string | undefined
+  // Placeholder dests that are covered with an empty directory.
+  const absentDirectoryDests = new Set<string>()
   // Where a mount given `p` lands: `p` fully resolved, every symlink on the
   // way and not one hop. One resolution per path per wrap, so every predicate
   // below sees the same answer, and none before the mandatory-deny scan's
@@ -3098,23 +3030,10 @@ async function generateFilesystemArgs(
         // process's sandbox still running, whose deny goes with it.
         bwrapMountPoints.add(dest)
         if (kind === MountPointKind.File) absentFileDests.add(dest)
+        else absentDirectoryDests.add(dest)
         registerExitCleanupHandler()
       }
       return { dest, kind }
-    }
-    /** What goes on it. The empty directory is made when first asked for. */
-    const mountSourceFor = ({ dest, kind }: Placeholder): string => {
-      switch (kind) {
-        case MountPointKind.Held:
-          return dest
-        case MountPointKind.Directory:
-          return (emptySource ??= ensureEmptyMountSourceDir())
-        case MountPointKind.File:
-          return '/dev/null'
-        case MountPointKind.Unmakeable:
-          // Never mounted: unmakeableDenyDests keeps it out of what is emitted.
-          return '/dev/null'
-      }
     }
     for (const [index, pathPattern] of denyPaths.entries()) {
       if (index === configuredDenyPaths.length) {
@@ -3202,7 +3121,9 @@ async function generateFilesystemArgs(
         const placeholder = mountPointFor(normalizedPath)
         if (placeholder !== undefined) {
           const { dest, kind } = placeholder
-          const source = mountSourceFor(placeholder)
+          // Not of a directory, which is emitted as a mount of its own, or an
+          // unmakeable one, which is not emitted.
+          const source = kind === MountPointKind.Held ? dest : '/dev/null'
           denyWriteArgs.push('--ro-bind', source, dest)
           // The first of the denies that share the destination. The record is
           // purely additive: it only gives the tmpfs and mask comparisons
@@ -3212,7 +3133,7 @@ async function generateFilesystemArgs(
           logForDebugging(
             kind === MountPointKind.Unmakeable
               ? `[Sandbox Linux] No mount point at ${dest}, which neither bubblewrap nor the command can create, for ${normalizedPath}`
-              : `[Sandbox Linux] Mounted ${source} at ${dest} to block creation of ${normalizedPath}`,
+              : `[Sandbox Linux] Mounted ${kind === MountPointKind.Directory ? 'an empty directory' : source} at ${dest} to block creation of ${normalizedPath}`,
           )
         }
         continue
@@ -3601,9 +3522,15 @@ async function generateFilesystemArgs(
       }
       continue
     }
-    args.push(denyWriteArgs[i]!, denyWriteArgs[i + 1]!, dest)
+    // THREAT: an empty directory on the host to bind from could be written
+    // into by a sandbox that started before it was made and may write there,
+    // and what is written would be in the .claude/ of every other sandbox.
+    const mount = absentDirectoryDests.has(dest)
+      ? ['--tmpfs', dest, '--remount-ro', dest]
+      : [denyWriteArgs[i]!, denyWriteArgs[i + 1]!, dest]
+    args.push(...mount)
     if (absentFileDests.has(dest)) filePlaceholders.push(dest)
-    if (i >= mandatoryDenyArgsStart) mandatoryDenyArgs += 3
+    if (i >= mandatoryDenyArgsStart) mandatoryDenyArgs += mount.length
     emittedDenyWriteDests.push(dest)
     // The tmpfs / mask re-application passes below ask "does this bind sit
     // above a read-denied path?". A bind at the resolved dest also re-exposes
@@ -3666,18 +3593,6 @@ async function generateFilesystemArgs(
   // (e.g. allowWrite: ['/tmp'] when the store is under os.tmpdir()).
   if (maskedFileStoreDir !== undefined) {
     args.push('--ro-bind', maskedFileStoreDir, maskedFileStoreDir)
-  }
-
-  // INVARIANT, for the same reason: the empty directory the placeholders above
-  // bind from must never be writable from inside the sandbox. It lives under
-  // the system temp dir, so a caller's allowWrite or a host $TMPDIR under a
-  // default write path makes it writable — and a placeholder binds it onto a
-  // DENIED destination, so a write to the source lands at the deny. Emit last,
-  // like the store, to overlay any earlier --bind that covers it. A same-uid
-  // process on the host can still swap the source between wrap and run, which
-  // is outside what this library defends against.
-  if (emptySource !== undefined) {
-    args.push('--ro-bind', emptySource, emptySource)
   }
 
   return { args, mandatoryDenyArgs, filePlaceholders }
