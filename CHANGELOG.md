@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.88](https://github.com/sky-ai-eng/sandbox-runtime/compare/v0.0.87...v0.0.88) (2026-12-25)
+
+
+### Bug Fixes
+
+* **linux:** let git, grep, and rg read a home directory ([#62](https://github.com/sky-ai-eng/sandbox-runtime/issues/62)) ([52131fb](https://github.com/sky-ai-eng/sandbox-runtime/commit/52131fbd4b3381d9c591b68f5ffb796f23315616))
+
 ## [0.0.87](https://github.com/sky-ai-eng/sandbox-runtime/compare/v0.0.86...v0.0.87) (2026-12-25)
 
 
