@@ -108,6 +108,7 @@ describe.if(isMacOS)('sendfile under network restriction on macOS', () => {
     it.each<Partial<MacOSSandboxParams>>([
       { allowLocalPorts: [443] },
       { allowLocalBinding: true },
+      { httpProxyPort: 443 },
     ])(
       'are refused with %j',
       async network => {
@@ -115,12 +116,17 @@ describe.if(isMacOS)('sendfile under network restriction on macOS', () => {
           ...network,
           allowUnixSockets: [join(dir, 'allowed')],
         })
-        // The sandbox lets these three through. The kernel refuses the first
-        // two, which name no IPv4 address, and the third sends nothing.
+        // The sandbox lets these through. The kernel refuses the first two,
+        // which name no IPv4 address. netsrc sends nothing. The last two are
+        // not particular to this profile: the platform issue below ("get out
+        // under a rule for every IP socket") reproduces them under no
+        // network-outbound allow rule at all.
         const passed = {
           'tcp4 family unset': 'EAFNOSUPPORT',
           'tcp4 other family': 'EAFNOSUPPORT',
           'netsrc control': 'ok',
+          'tcp6 to v4 family unset': 'EINPROGRESS',
+          'udp6 to v4 family unset': 'ok',
         }
         expect(results).toEqual({
           ...Object.fromEntries(Object.keys(results).map(c => [c, 'EPERM'])),

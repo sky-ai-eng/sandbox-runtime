@@ -1822,18 +1822,25 @@ function generateSandboxProfile({
     // which no (remote ...) filter matches. It sends only on a connected
     // socket, so the peer is one the other rules let through.
     //
-    // THREAT: the rule also matches a connect() or sendto() whose address has
-    // a family that is not IP. On an IPv4 TCP socket the kernel then refuses
-    // the address itself. On an IPv6 or a datagram socket it does not: it
-    // connects to the IPv4 address in ::ffff:a.b.c.d with the family unset.
-    // Without either of the first two filters, a command could reach any IPv4
-    // host. So sendfile stays refused on an IPv6 socket.
+    // THREAT: socket-domain and socket-type scope this allow to sendfile.
+    // Drop either, and the same (require-not (remote ip "*:*")) also admits
+    // an ordinary connect() or sendto() on any IPv4 TCP socket whose
+    // destination Seatbelt does not classify as an IP address -- full
+    // outbound access, not just sendfile.
+    //
+    // require-not comes first in the require-all. Measured on macOS 27.0
+    // (arm64) and macOS 15 (arm64, x86-64): with socket-domain or socket-type
+    // listed first instead, this rule also silently denies about half of
+    // the ports a sibling (allow network-outbound (remote ip
+    // "localhost:N")) would otherwise admit, which ports depending on the
+    // exact number. Reordering removes it. The profile allows the same
+    // calls either way.
     profile.push(
       '(allow network-outbound',
       '  (require-all',
+      '    (require-not (remote ip "*:*"))',
       '    (socket-domain AF_INET)',
-      '    (socket-type SOCK_STREAM)',
-      '    (require-not (remote ip "*:*"))))',
+      '    (socket-type SOCK_STREAM)))',
     )
 
     // Allow local binding if requested.
