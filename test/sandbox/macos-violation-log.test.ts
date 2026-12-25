@@ -239,13 +239,22 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
       return violationsOf(id).filter(l => l.includes('network-outbound'))
     }
     expect(await lookUp('lookup')).toEqual([])
-    // The same lookup is recorded when the profile lacks the rule.
-    const refused = await lookUp('refused-lookup', wrapped => {
+    // The same lookup is recorded when the profile lacks the rule. Its
+    // violation is logged before the write that follows it, but the log
+    // stream can deliver the two out of order, so the write showing up does
+    // not mean this one already has; wait for it on its own.
+    const id = 'refused-lookup'
+    await lookUp(id, wrapped => {
       expect(wrapped).toContain(rule)
       return wrapped.replace(rule, '')
     })
+    await until(
+      () => violationsOf(id).some(l => l.includes('network-outbound')),
+      'the network-outbound violation from the refused lookup',
+    )
+    const refused = violationsOf(id).filter(l => l.includes('network-outbound'))
     expect(refused.join('\n')).toMatch(/deny\(1\) network-outbound$/m)
-  }, 30_000)
+  }, 45_000)
 
   it('records a denied write to a file named like such a read', async () => {
     const names = [
