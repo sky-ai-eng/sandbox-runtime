@@ -78,7 +78,7 @@ Turn it on only where commands must sandbox themselves, such as a browser, rootl
 
 ### `enableWeakerNetworkIsolation`
 
-Go programs (`gh`, `gcloud`, `terraform`, `kubectl`) need it to verify TLS certificates with `httpProxyPort`, a MITM proxy, and a custom CA. **Security warning:** it opens a potential data exfiltration vector through the trustd service.
+Go programs (`gh`, `gcloud`, `terraform`, `kubectl`) need it to verify TLS certificates with `httpProxyPort`, a MITM proxy, and a custom CA. .NET programs, `dotnet restore` included, need it for every HTTPS request. **Security warning:** it opens a potential data exfiltration vector through the trustd service.
 
 ### `allowAppleEvents`
 

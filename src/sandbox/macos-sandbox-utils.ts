@@ -1986,7 +1986,16 @@ function generateSandboxProfile({
     '  (sysctl-name "kern.maxfiles")',
     '  (sysctl-name "kern.maxfilesperproc")',
     '  (sysctl-name "kern.maxproc")',
+    // How much of the machine's memory is free, in percent. A command can also
+    // see free memory with vm_stat. .NET 9 and later take a refused read for
+    // full memory, and then run more full garbage collections (measured on
+    // macOS 27.0, arm64).
+    '  (sysctl-name "kern.memorystatus_level")',
     '  (sysctl-name "kern.ngroups")',
+    // The name getdomainname(3) returns, empty where NIS is not in use.
+    // Every HttpClient request of .NET 6, 8, and 9 throws when the read is
+    // refused (measured on macOS 27.0, arm64).
+    '  (sysctl-name "kern.nisdomainname")',
     '  (sysctl-name "kern.osproductversion")',
     '  (sysctl-name "kern.osrelease")',
     '  (sysctl-name "kern.ostype")',
@@ -2001,7 +2010,17 @@ function generateSandboxProfile({
     '  (sysctl-name "machdep.cpu.brand_string")',
     '  (sysctl-name "machdep.ptrauth_enabled")',
     '  (sysctl-name "security.mac.lockdown_mode_state")',
+    // The suffix macOS gives the temporary file of an atomic save, the same
+    // for every process. .NET cannot use a certificate that has a private key
+    // when the read is refused. The value opens nothing: a write to a name
+    // that ends in it is held to the rules for that name (measured on macOS
+    // 27.0, arm64).
+    '  (sysctl-name "security.mac.sandbox.sentinel")',
     '  (sysctl-name "sysctl.proc_cputype")',
+    // Whether this process runs under Rosetta. An x86-64 .NET program takes
+    // Apple Silicon for an Intel Mac when the read is refused (measured on
+    // macOS 27.0).
+    '  (sysctl-name "sysctl.proc_translated")',
     '  (sysctl-name "vm.loadavg")',
     '  (sysctl-name-prefix "hw.optional.arm")',
     '  (sysctl-name-prefix "hw.optional.arm.")',

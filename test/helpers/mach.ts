@@ -77,9 +77,9 @@ export function lookUp(name: string): number {
   )
 }
 
-/** Reads an integer sysctl. 0 on success, -1 when refused. */
+/** Reads a sysctl of up to 1 KiB. 0 on success, -1 when refused. */
 function readSysctl(name: string): number {
-  const value = new Uint32Array(2)
+  const value = new Uint8Array(1024)
   return open().sysctlbyname(
     cString(name),
     ptr(value),

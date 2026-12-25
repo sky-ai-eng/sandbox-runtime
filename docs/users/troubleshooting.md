@@ -45,6 +45,7 @@ Watchman accesses files outside the sandbox boundaries, which will trigger permi
 - **Linux:** programs that sandbox themselves with user namespaces, such as Chromium, Electron, and rootless podman. See [Nested user namespaces](../platforms/linux.md#nested-user-namespaces).
 - **Linux:** programs that ignore the proxy environment variables. See [Programs that ignore the proxy variables](../platforms/linux.md#programs-that-ignore-the-proxy-variables).
 - **macOS:** Go programs that verify TLS through a MITM proxy, and commands that use `open` or `osascript`. See `enableWeakerNetworkIsolation` and `allowAppleEvents` in [Configuration](configuration.md#other-options).
+- **macOS:** .NET programs that use HTTPS, `dotnet restore`, and `dotnet build` of several projects. See [.NET](../platforms/macos.md#net).
 - **macOS:** Chromium, and so Playwright and Puppeteer. It ends at startup with `MachPortRendezvousServer` and `Permission denied (1100)`. See [Chromium, Playwright, and Puppeteer](../platforms/macos.md#chromium-playwright-and-puppeteer).
 - **macOS:** `top`, and `ps`, `pgrep`, `pkill`, or `killall` named by their path, such as `/bin/ps`. See [Processes](../platforms/macos.md#processes).
 - **macOS:** tools that inspect processes outside the sandbox, such as `lsof -i` and psutil's `cmdline()`. They see only the sandbox's own processes. See [Processes](../platforms/macos.md#processes).

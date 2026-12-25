@@ -34,7 +34,15 @@ describe.if(!isWindows)('the macOS profile with allowSysctlRead', () => {
     expect(
       unset.filter(line => /^\((allow|deny) sysctl-read/.test(line)),
     ).toEqual(['(allow sysctl-read'])
-    expect(unset).toContain('  (sysctl-name "hw.optional.neon")')
+    for (const name of [
+      'hw.optional.neon',
+      'kern.memorystatus_level',
+      'kern.nisdomainname',
+      'security.mac.sandbox.sentinel',
+      'sysctl.proc_translated',
+    ]) {
+      expect(unset).toContain(`  (sysctl-name "${name}")`)
+    }
     expect(profile([])).toEqual(unset)
   })
 
@@ -135,16 +143,21 @@ describe.if(isMacOS)('allowSysctlRead', () => {
     expect(output(await SandboxManager.wrapWithSandbox(own))).toBe(unset)
   }, 30_000)
 
-  it.if(process.arch === 'arm64')(
-    'is not needed to read whether the CPU has NEON',
-    async () => {
-      await SandboxManager.initialize(config())
-      expect(
-        output(
-          await SandboxManager.wrapWithSandbox(sysctl('hw.optional.neon')),
-        ),
-      ).toBe('0')
-    },
-    30_000,
-  )
+  it('is not needed for the names that Qt and .NET read', async () => {
+    const names = [
+      'kern.memorystatus_level',
+      'kern.nisdomainname',
+      'security.mac.sandbox.sentinel',
+      // An x86-64 Mac need not have these.
+      ...(process.arch === 'arm64'
+        ? ['hw.optional.neon', 'sysctl.proc_translated']
+        : []),
+    ]
+    const read = names.map(sysctl).join('; ')
+    const readable = names.map(() => '0').join('\n')
+    expect(output(read)).toBe(readable)
+
+    await SandboxManager.initialize(config())
+    expect(output(await SandboxManager.wrapWithSandbox(read))).toBe(readable)
+  }, 30_000)
 })
