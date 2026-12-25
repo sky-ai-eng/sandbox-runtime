@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.0.87](https://github.com/sky-ai-eng/sandbox-runtime/compare/v0.0.86...v0.0.87) (2026-12-25)
+
+
+### Features
+
+* chain srt-proxy to a parent proxy, and open chosen localhost ports on macOS ([#37](https://github.com/sky-ai-eng/sandbox-runtime/issues/37)) ([7436041](https://github.com/sky-ai-eng/sandbox-runtime/commit/7436041b84960a0d8aadc9baf57ee119e9e98197))
+* **macos:** let commands read chosen sysctls by name ([#54](https://github.com/sky-ai-eng/sandbox-runtime/issues/54)) ([de3f1e4](https://github.com/sky-ai-eng/sandbox-runtime/commit/de3f1e4c2f746d27450eabe496d4ebc717d767ed))
+* **macos:** let commands register chosen Mach names, so headless Chromium starts ([#40](https://github.com/sky-ai-eng/sandbox-runtime/issues/40)) ([56ad868](https://github.com/sky-ai-eng/sandbox-runtime/commit/56ad8684b055079c99c75d8a6cd0828e90a74340))
+
+
+### Bug Fixes
+
+* **cli:** pass on the command's options, all of its output, and its exit status after a signal ([#47](https://github.com/sky-ai-eng/sandbox-runtime/issues/47)) ([ed256a7](https://github.com/sky-ai-eng/sandbox-runtime/commit/ed256a72e721eca542d71023fe7cb328da4b14ca))
+* **credentials:** keep masked credentials and the TLS CA key out of the sandbox ([#49](https://github.com/sky-ai-eng/sandbox-runtime/issues/49)) ([30d6221](https://github.com/sky-ai-eng/sandbox-runtime/commit/30d6221b03c540d8e196d32e3ea9d1154bd333e3))
+* **filesystem:** do not open an allowRead path through a link that a command can replace ([#57](https://github.com/sky-ai-eng/sandbox-runtime/issues/57)) ([0d6cd9a](https://github.com/sky-ai-eng/sandbox-runtime/commit/0d6cd9ad667fc646d4c254fbd36f198664f10d27))
+* **macos:** keep denies on links to a file whose target ends in a slash ([#58](https://github.com/sky-ai-eng/sandbox-runtime/issues/58)) ([0b7c2cc](https://github.com/sky-ai-eng/sandbox-runtime/commit/0b7c2ccaf6de5f238b4a0ccb7702479f99d7a071))
+* **macos:** let commands read the sysctls .NET needs ([#61](https://github.com/sky-ai-eng/sandbox-runtime/issues/61)) ([2bade0c](https://github.com/sky-ai-eng/sandbox-runtime/commit/2bade0cc18dda8c530c2c920552852e0b212eb87))
+* **macos:** let IPv4 sendfile and Qt 6 work, and stop logging name lookups ([#46](https://github.com/sky-ai-eng/sandbox-runtime/issues/46)) ([ea1134e](https://github.com/sky-ai-eng/sandbox-runtime/commit/ea1134e97935c1156322fa6ecc2e52d70e6e56e0))
+* **macos:** make deny rules hold through symbolic links, and for paths that do not exist yet ([#45](https://github.com/sky-ai-eng/sandbox-runtime/issues/45)) ([c62adf4](https://github.com/sky-ai-eng/sandbox-runtime/commit/c62adf4c365e193f3ca7771fb5719f95259c7cbf))
+* **macos:** record every violation in the system log, each under its own command ([#39](https://github.com/sky-ai-eng/sandbox-runtime/issues/39)) ([5feccea](https://github.com/sky-ai-eng/sandbox-runtime/commit/5feccead83b028cbc9be2fe89dfa9ab9c79b5a9e))
+* **network:** deny a host however the rule or the request spells it ([#48](https://github.com/sky-ai-eng/sandbox-runtime/issues/48)) ([cbdd22e](https://github.com/sky-ai-eng/sandbox-runtime/commit/cbdd22ef45147d8b01069a2a8967535820991454))
+* **proxy:** deliver the end of a response when the server closes right after it ([#55](https://github.com/sky-ai-eng/sandbox-runtime/issues/55)) ([7d487ca](https://github.com/sky-ai-eng/sandbox-runtime/commit/7d487cacd3a09649a76cb5690eae649c865557cd))
+* **proxy:** deliver the reply to a client that closes its sending side first ([#59](https://github.com/sky-ai-eng/sandbox-runtime/issues/59)) ([836c8f2](https://github.com/sky-ai-eng/sandbox-runtime/commit/836c8f2ca8a5b6e2a4d35c3a19de9485b369bd1c))
+* **proxy:** reach allowed private addresses, let rsync through, and keep git from storing the proxy's token ([#43](https://github.com/sky-ai-eng/sandbox-runtime/issues/43)) ([8f4d6c4](https://github.com/sky-ai-eng/sandbox-runtime/commit/8f4d6c4737f474c4403a03c0c3ddac2d7ec5ed1c))
+* **sandbox:** protect more start-up and settings files, and let git add -A work beside them ([#50](https://github.com/sky-ai-eng/sandbox-runtime/issues/50)) ([ea8399b](https://github.com/sky-ai-eng/sandbox-runtime/commit/ea8399b3937771cf8f0a5351b26417b8e5b2f408))
+* **sandbox:** start no program, start-up file, or socket a command could have planted ([#51](https://github.com/sky-ai-eng/sandbox-runtime/issues/51)) ([a0a357b](https://github.com/sky-ai-eng/sandbox-runtime/commit/a0a357bbfcb0d5a599aec54fccfeb579125b88b0))
+* **windows:** run srt-win.exe without the VC++ Redistributable ([#44](https://github.com/sky-ai-eng/sandbox-runtime/issues/44)) ([df99734](https://github.com/sky-ai-eng/sandbox-runtime/commit/df997347921181f68da5235b2d54c7342798d2a3))
+
 ## [0.0.86](https://github.com/sky-ai-eng/sandbox-runtime/compare/v0.0.85...v0.0.86) (2026-12-18)
 
 
