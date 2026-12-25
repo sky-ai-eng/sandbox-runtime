@@ -3,7 +3,7 @@ import * as path from 'path'
 import * as fs from 'fs'
 import { getPlatform } from '../utils/platform.js'
 import { logForDebugging } from '../utils/debug.js'
-import { realPathOf } from '../utils/real-path.js'
+import { realPathOf, wayTo } from '../utils/real-path.js'
 import { trimTrailingSeparators } from '../utils/trailing-separators.js'
 import {
   denyGlobRegex,
@@ -24,8 +24,19 @@ export const DANGEROUS_FILES = [
   '.gitmodules',
   '.bashrc',
   '.bash_profile',
+  '.bash_login',
+  '.bash_logout',
+  '.zshenv',
   '.zshrc',
   '.zprofile',
+  '.zlogin',
+  '.zlogout',
+  // zsh runs the compiled copy of a file in its place, unless it is older.
+  '.zshenv.zwc',
+  '.zshrc.zwc',
+  '.zprofile.zwc',
+  '.zlogin.zwc',
+  '.zlogout.zwc',
   '.profile',
   '.ripgreprc',
   '.mcp.json',
@@ -37,6 +48,58 @@ export const DANGEROUS_FILES = [
  */
 export function getDangerousFiles(allowGitmodules = false): string[] {
   return DANGEROUS_FILES.filter(f => !(allowGitmodules && f === '.gitmodules'))
+}
+
+/**
+ * What a write deny on the single file `file` names, whether or not it is
+ * there: `file` as spelled, which keeps a link on the way to it in place on
+ * macOS, where that name is, and the file it leads to. Nothing if it is a
+ * directory, below which everything would be denied, or a device or a pipe,
+ * which has no content to keep. POSIX only.
+ */
+export function fileDenyPaths(file: string): string[] {
+  try {
+    const stat = fs.statSync(file)
+    // A socket is the mount point of a command still running: the file is
+    // absent, and denied like any other that is.
+    if (!stat.isFile() && !stat.isSocket()) return []
+  } catch {
+    // Absent, or not to be looked at.
+  }
+  return [
+    ...new Set([file, nameLocation(file, whereItLeads), whereItLeads(file)]),
+  ]
+}
+
+/**
+ * Where `p` leads: every link on the way resolved, and the names that are not
+ * there yet put where they would be made. A path that cannot be followed is
+ * given back as written.
+ */
+export function whereItLeads(p: string): string {
+  try {
+    return realPathOf(p)
+  } catch {
+    // Not all of it is there, or can be looked at.
+  }
+  try {
+    const { real, rest } = wayTo(path.resolve(p))
+    return path.resolve(realPathOf(real || '/'), ...rest)
+  } catch {
+    return p
+  }
+}
+
+/**
+ * The write denies for the config file that `RIPGREP_CONFIG_PATH` has ripgrep
+ * read.
+ *
+ * THREAT: it can name a program for ripgrep to run (`--pre`), so a command
+ * that writes it has one run at the user's next `rg`, outside the sandbox.
+ */
+export function ripgrepConfigDenyPaths(): string[] {
+  const file = process.env.RIPGREP_CONFIG_PATH
+  return file ? fileDenyPaths(path.resolve(file)) : []
 }
 
 /**
@@ -145,13 +208,16 @@ function unlistedStandIn(unlisted: string): string | undefined {
  * repository would be passed over. So an entry with no type is asked for
  * one, at the cost of a call; a link is `other`, since none is followed.
  */
-function kindOf(entry: fs.Dirent, dir: string): 'file' | 'directory' | 'other' {
+function kindOf(
+  entry: fs.Dirent,
+  dir: string,
+): 'file' | 'directory' | 'socket' | 'other' {
   if (entry.isDirectory()) return 'directory'
   if (entry.isFile()) return 'file'
+  if (entry.isSocket()) return 'socket'
   if (
     entry.isSymbolicLink() ||
     entry.isFIFO() ||
-    entry.isSocket() ||
     entry.isCharacterDevice() ||
     entry.isBlockDevice()
   ) {
@@ -159,6 +225,7 @@ function kindOf(entry: fs.Dirent, dir: string): 'file' | 'directory' | 'other' {
   }
   try {
     const stat = fs.lstatSync(path.join(dir, entry.name))
+    if (stat.isSocket()) return 'socket'
     return stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'other'
   } catch {
     return 'other'
@@ -184,7 +251,8 @@ function canEnter(dir: string): boolean {
  * hold slashes, and its own submodules are in its `modules` in turn
  * (`modules/a/modules/b`). A directory there is taken for a repository when
  * it holds a file named `config`. Links are not followed, as the scan follows
- * none.
+ * none, but for one on the way to `<gitDir>/modules` itself. What is found is
+ * spelled from `modulesDir`, which a caller gives as where that leads.
  *
  * THREAT: what a sandboxed command left there decides what the next wrap
  * finds. A repository is known by its config because that is the one file in
@@ -199,11 +267,11 @@ export function submoduleRepositories(
   budget: { directories: number } = {
     directories: SUBMODULE_WALK_MAX_DIRECTORIES,
   },
+  modulesDir = path.join(gitDir, 'modules'),
 ): {
   repositories: string[]
   unreadable: string[]
 } {
-  const modulesDir = path.join(gitDir, 'modules')
   const whole = { repositories: [], unreadable: [modulesDir] }
   const repositories: string[] = []
   const unreadable: string[] = []
@@ -286,6 +354,11 @@ export interface MandatoryDenyScanOptions {
   allowGitConfig?: boolean
   allowGitmodules?: boolean
   allowIdeDirectories?: boolean
+  /**
+   * Where the `modules` of a git directory is, for a caller that needs what
+   * is found there without a link on the way.
+   */
+  modulesOf?: (gitDir: string) => string
 }
 
 /**
@@ -297,6 +370,7 @@ function mandatoryDenyScanner({
   allowGitConfig = false,
   allowGitmodules = false,
   allowIdeDirectories = false,
+  modulesOf,
 }: MandatoryDenyScanOptions): {
   visit(dir: string, entries: fs.Dirent[] | unknown, next: string[]): void
   finish(complete: boolean, submodules?: boolean): MandatoryDenyScan
@@ -377,7 +451,13 @@ function mandatoryDenyScanner({
         const name = normalizeCaseForComparison(entry.name)
         const kind = kindOf(entry, dir)
         // A link is not followed, and one at a protected name is not found.
-        if (kind === 'file' && files.has(name)) {
+        // THREAT: a socket at one, a directory's name too, is the mount point
+        // of a command running in `dir`. Removing it ends that command's deny.
+        if (
+          (kind === 'file' && files.has(name)) ||
+          (kind === 'socket' &&
+            (files.has(name) || directories.some(d => d.join('/') === name)))
+        ) {
           found.push({ holder: dir, name: entry.name })
         }
         if (kind !== 'directory') continue
@@ -419,6 +499,7 @@ function mandatoryDenyScanner({
         const { repositories, unreadable } = submoduleRepositories(
           gitDir,
           budget,
+          modulesOf?.(gitDir),
         )
         for (const dir of unreadable) unlisted.push(dir)
         for (const repository of repositories) {
@@ -605,6 +686,18 @@ export function normalizeCaseForComparison(pathStr: string): string {
 }
 
 /**
+ * `p` in a form that is the same for every spelling macOS takes for one path.
+ * Its file systems tell names apart by neither letter case, by default, nor
+ * Unicode form, and what is on the data volume is also at that volume's path.
+ */
+export function macOSPathKey(p: string): string {
+  return normalizeCaseForComparison(p.normalize('NFD')).replace(
+    /^\/system\/volumes\/data(?=\/)/,
+    '',
+  )
+}
+
+/**
  * `p` is `dir` itself or lies beneath it, by path segment ('/xy' is not under
  * '/x'); root-aware, since '/' + '/' is a prefix of nothing.
  */
@@ -656,6 +749,41 @@ export function nameLocation(
   if (p === '/') return p
   const parent = canonicalOf(path.dirname(p))
   return `${parent === '/' ? '' : parent}/${path.basename(p)}`
+}
+
+/**
+ * The way to `p` for an allowRead entry, as {@link wayTo} has it and throwing
+ * as it does; or `planted`, the first link on it that a sandboxed command can
+ * have put there, as `canReplace` judges. POSIX only.
+ *
+ * THREAT: with `src` in an allowed write path, a command makes it a link to
+ * a read-denied directory. Followed there, `allowRead: ["src/out"]` opens
+ * whatever that directory has by the name `out` to the next command. A command
+ * that still runs can do so between two looks at the path, so what is opened
+ * has to be where this walk came to, and not looked up again.
+ */
+export function wayOfAllowed(
+  p: string,
+  canReplace: (link: string) => boolean,
+): { planted: string } | (ReturnType<typeof wayTo> & { planted?: undefined }) {
+  let planted: string | undefined
+  try {
+    const way = wayTo(path.resolve(p), undefined, link => {
+      if (planted === undefined && canReplace(link)) planted = link
+    })
+    if (planted === undefined) return way
+  } catch (err) {
+    if (planted === undefined) throw err
+  }
+  return { planted }
+}
+
+/** Says that an allowRead entry is not followed, and what to write instead. */
+export function warnOfPlantableLink(entry: string, link: string): void {
+  logForDebugging(
+    `[Sandbox] allowRead does not open ${entry}: ${link} is a symbolic link that a sandboxed command can replace. Name the path it leads to instead.`,
+    { level: 'warn' },
+  )
 }
 
 /** `process.cwd()`, or undefined where that throws: it has been removed. */
@@ -1361,21 +1489,12 @@ export function generateProxyEnvVars(
     return envVars
   }
 
-  // Always set NO_PROXY to exclude localhost and private networks from
-  // proxying. *.local is intentionally absent: under network restriction the
-  // child has no usable resolver/routes (bwrap --unshare-net on Linux,
-  // loopback-only under seatbelt), so a NO_PROXY match makes the client try
-  // direct getaddrinfo() and fail. Routing .local hostnames through the proxy
-  // lets the parent resolve them (e.g. Kubernetes *.svc.cluster.local).
-  const noProxyAddresses = [
-    'localhost',
-    '127.0.0.1',
-    '::1',
-    '169.254.0.0/16', // Link-local
-    '10.0.0.0/8', // Private network
-    '172.16.0.0/12', // Private network
-    '192.168.0.0/16', // Private network
-  ].join(',')
+  // Loopback is all the child can reach directly (bwrap --unshare-net on
+  // Linux, seatbelt on macOS), so only it belongs in NO_PROXY. A client dials
+  // whatever else the list names itself, and fails: *.local names, which the
+  // parent resolves (e.g. Kubernetes *.svc.cluster.local), and private
+  // addresses, which allowedDomains may list.
+  const noProxyAddresses = 'localhost,127.0.0.1,::1'
   envVars.push(`NO_PROXY=${noProxyAddresses}`)
   envVars.push(`no_proxy=${noProxyAddresses}`)
 
@@ -1386,10 +1505,18 @@ export function generateProxyEnvVars(
     envVars.push(`http_proxy=http://${auth}localhost:${httpProxyPort}`)
     envVars.push(`https_proxy=http://${auth}localhost:${httpProxyPort}`)
     if (proxyAuthToken) {
-      // Pre-send Basic so git never gets a 407 and never invokes a
-      // credential helper for the proxy URL (Windows GCM intercepts the
-      // challenge and the URL-embedded password doesn't survive it).
-      envVars.push(`GIT_CONFIG_PARAMETERS='http.proxyAuthMethod=basic'`)
+      // Pre-send Basic so git never gets a 407 and never asks a credential
+      // helper about the proxy URL (Windows GCM intercepts the challenge and
+      // the URL-embedded password doesn't survive it).
+      //
+      // After a request succeeds, git also has every helper store the
+      // credential it used for the proxy. An empty helper clears the list,
+      // here for the proxy's URL alone, spelled as in the variables above.
+      // A helper added with `git -c` comes later in the list and still runs.
+      envVars.push(
+        `GIT_CONFIG_PARAMETERS='http.proxyAuthMethod=basic' ` +
+          `'credential.http://localhost:${httpProxyPort}.helper='`,
+      )
     }
   }
 
@@ -1479,10 +1606,15 @@ export function generateProxyEnvVars(
     envVars.push(`FTP_PROXY=socks5h://${auth}localhost:${socksProxyPort}`)
     envVars.push(`ftp_proxy=socks5h://${auth}localhost:${socksProxyPort}`)
 
-    // rsync proxy support — RSYNC_PROXY is host:port only, no userinfo. With
-    // proxy auth on, rsync via this var fails at the CONNECT (407); use SSH
-    // transport or wrap with proxychains instead.
-    envVars.push(`RSYNC_PROXY=localhost:${socksProxyPort}`)
+    // rsync sends an HTTP CONNECT, so with a token it goes to the HTTP proxy,
+    // whose token it is: an external SOCKS proxy would understand neither.
+    // rsync decodes nothing and splits at the last `@` and the first `:`,
+    // which neither the raw username nor the token holds.
+    envVars.push(
+      proxyAuthToken && httpProxyPort
+        ? `RSYNC_PROXY=${userRaw}:${proxyAuthToken}@localhost:${httpProxyPort}`
+        : `RSYNC_PROXY=localhost:${socksProxyPort}`,
+    )
 
     // Database tools NOTE: Most database clients don't have built-in proxy support
     // You typically need to use SSH tunneling or a SOCKS wrapper like tsocks/proxychains

@@ -14,13 +14,14 @@ On those connections, `sendfile` works over an IPv4 socket. Over an IPv6 socket 
 
 ## Paths
 
-The profile matches glob patterns itself, so a pattern covers files created after the command starts. See [Filesystem rules](../users/filesystem.md#macos).
+The profile matches glob patterns itself, so a pattern covers files created after the command starts. A deny also holds where a symbolic link on its path leads. See [Filesystem rules](../users/filesystem.md#macos).
 
 ## macOS-only options
 
 [Configuration](../users/configuration.md#other-options) describes each:
 
 - `allowPty`: pseudo-terminal operations.
+- `allowSysctlRead`: sysctls the command may read, by name.
 - `allowAppleEvents`: `open`, `osascript`, and Apple Events. It removes code-execution isolation.
 - `enableWeakerNetworkIsolation`: access to `com.apple.trustd.agent`, which Go programs need to verify TLS through a MITM proxy.
 - `network.allowUnixSockets`: an allowlist of Unix socket paths. See [Network rules](../users/network.md#unix-sockets).

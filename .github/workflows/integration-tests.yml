@@ -251,7 +251,8 @@ jobs:
         if: matrix.os != 'windows'
         uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
-          distribution: temurin
+          # The one that release.yml compiles the agent with.
+          distribution: corretto
           java-version: '21'
           # Its javac pattern stays on for the whole job and takes every
           # `file:line: warning:` for its own, autotools' included, which the
@@ -497,7 +498,8 @@ jobs:
       # distribution's packaged bubblewrap accepts; run the suite against it
       # as well so a profile that mounts on a link is caught here, not on a
       # user's machine. Pinned by commit, not by the v0.12.0 tag, which the
-      # upstream repository can move.
+      # upstream repository can move. Installed as root: one this user could
+      # replace is passed over by the tests that make its folder writable.
       - name: Build bubblewrap 0.12.0 (Linux)
         if: startsWith(matrix.part, 'bwrap-0.12')
         run: |
@@ -506,14 +508,14 @@ jobs:
           git clone --filter=blob:none https://github.com/containers/bubblewrap.git "$RUNNER_TEMP/bubblewrap"
           cd "$RUNNER_TEMP/bubblewrap"
           git checkout 2a76602a8c71f36c1527cf9fc3417d9149822e0c
-          meson setup _build --prefix="$RUNNER_TEMP/bwrap-0.12" -Dselinux=disabled -Dman=disabled -Dbash_completion=disabled -Dzsh_completion=disabled
+          meson setup _build --prefix=/usr/lib/bwrap-0.12 -Dselinux=disabled -Dman=disabled -Dbash_completion=disabled -Dzsh_completion=disabled
           ninja -C _build
-          ninja -C _build install
-          "$RUNNER_TEMP/bwrap-0.12/bin/bwrap" --version
+          sudo ninja -C _build install
+          /usr/lib/bwrap-0.12/bin/bwrap --version
 
       - name: Run tests against bubblewrap 0.12.0 (Linux)
         if: startsWith(matrix.part, 'bwrap-0.12')
-        run: PATH="$RUNNER_TEMP/bwrap-0.12/bin:$PATH" npm test -- --shard=${{ matrix.shard }}
+        run: PATH="/usr/lib/bwrap-0.12/bin:$PATH" npm test -- --shard=${{ matrix.shard }}
 
       # RHEL 8 and 9 ship bubblewrap 0.4.0 and 0.4.1, the oldest versions in
       # current distribution use, and both refuse to start on a plan that
@@ -533,15 +535,15 @@ jobs:
           cd "$RUNNER_TEMP/bubblewrap-0.4"
           git checkout 5feb64dc60c936a7f9e424df9478aae9b88ee48a
           NOCONFIGURE=1 ./autogen.sh
-          ./configure --prefix="$RUNNER_TEMP/bwrap-0.4" --disable-man --disable-selinux
+          ./configure --prefix=/usr/lib/bwrap-0.4 --disable-man --disable-selinux
           make
-          make install
-          "$RUNNER_TEMP/bwrap-0.4/bin/bwrap" --version
+          sudo make install
+          /usr/lib/bwrap-0.4/bin/bwrap --version
 
       - name: Run the mount-plan suites against bubblewrap 0.4.1 (Linux)
         if: matrix.part == 'bwrap-0.12-1'
         run: |
-          PATH="$RUNNER_TEMP/bwrap-0.4/bin:$PATH" bun test \
+          PATH="/usr/lib/bwrap-0.4/bin:$PATH" bun test \
             test/sandbox/linux-one-mount-per-destination.test.ts \
             test/sandbox/readonly-deny-dir-binds.test.ts \
             test/sandbox/readonly-deny-dir-stubs.test.ts \
@@ -552,7 +554,7 @@ jobs:
             test/sandbox/symlink-boundary.test.ts \
             test/sandbox/stale-mount-point.test.ts
 
-      - name: Run Node.js fallback tests
+      - name: Run Node.js tests
         if: matrix.os == 'macos' || matrix.part == 'packaged-bwrap-1'
         run: node test/utils/which-node-test.mjs
 
@@ -639,7 +641,8 @@ jobs:
 
   # srt-proxy's --parent-proxy needs Bun 1.4.4, where the suites above pin
   # 1.4.2 and skip these tests: its plain-HTTP listener still hands the proxy
-  # the request targets that 1.4.4 refuses itself.
+  # the request targets that 1.4.4 refuses itself. These run on 1.5.0, the
+  # first that reads a refused upload's answer on macOS (docs/users/srt-proxy.md).
   proxy-tests:
     name: Tests (srt-proxy / ${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
@@ -665,7 +668,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
 
       - name: Install Node dependencies
         run: npm ci

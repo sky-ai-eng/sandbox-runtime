@@ -1,10 +1,16 @@
 import { describe, test, expect } from 'bun:test'
+import * as fc from 'fast-check'
 import {
   isInjectHostCoveredByAllowedDomains,
+  isValidAllowedDomainEntry,
   matchesDomainPattern,
   matchesDomainPatternWithPort,
   splitDomainPatternPort,
 } from '../../src/sandbox/domain-pattern.js'
+import {
+  canonicalizeHost,
+  isValidHost,
+} from '../../src/sandbox/parent-proxy.js'
 
 describe('matchesDomainPattern', () => {
   test('exact match is case-insensitive', () => {
@@ -18,6 +24,84 @@ describe('matchesDomainPattern', () => {
     expect(matchesDomainPattern('a.b.example.com', '*.example.com')).toBe(true)
     expect(matchesDomainPattern('example.com', '*.example.com')).toBe(false)
     expect(matchesDomainPattern('notexample.com', '*.example.com')).toBe(false)
+  })
+})
+
+describe('isValidAllowedDomainEntry', () => {
+  test('an entry that no host can match is refused', () => {
+    for (const entry of [
+      'evil.com ',
+      'evil.com,other.com',
+      'evil.com?x',
+      'user@evil.com',
+      'evil..com',
+      '1.2.3.4.5',
+      '*.0.0.1',
+      '*.*.evil.com',
+      'xn--a.evil.com',
+      // The URL parser reads another host than the one written.
+      'evil.com\nother.com',
+      'evil%2Ecom',
+      '[evil.com%x]',
+      '443',
+    ]) {
+      expect([entry, isValidAllowedDomainEntry(entry)]).toEqual([entry, false])
+    }
+  })
+
+  test('a wildcard for a whole top-level domain is refused in any spelling', () => {
+    for (const entry of [
+      '*.com',
+      '*.com.',
+      '*.com.\n',
+      '*.com.\t',
+      '*.com.\u00ad',
+      '\uff0a.com',
+      '%2A.com',
+    ]) {
+      expect([entry, isValidAllowedDomainEntry(entry)]).toEqual([entry, false])
+    }
+  })
+
+  test('a wildcard for a right-to-left domain is accepted, and matches', () => {
+    // Bun's URL parser refuses a `*` label beside a right-to-left one.
+    for (const entry of ['*.xn--4db2cf.co.il', '*.אתר.co.il']) {
+      expect(isValidAllowedDomainEntry(entry)).toBe(true)
+      expect(matchesDomainPattern('www.xn--4db2cf.co.il', entry)).toBe(true)
+      expect(matchesDomainPattern('xn--4db2cf.co.il', entry)).toBe(false)
+    }
+  })
+
+  test('an entry that is accepted matches a host the proxy accepts', () => {
+    const text = fc.oneof(
+      fc.string({ maxLength: 8 }),
+      fc.string({ unit: 'binary', maxLength: 4 }),
+      fc.constantFrom('evil', 'xn--a', 'bücher', 'אתר', '0x7f', '1', 'ａ', ''),
+      fc.constantFrom('*', '\uff0a', '%2A', '\u00ad', '\t'),
+    )
+    fc.assert(
+      fc.property(
+        fc.array(text, { minLength: 1, maxLength: 4 }),
+        fc.constantFrom('', '*.'),
+        fc.constantFrom('', ':443'),
+        (labels, wildcard, suffix) => {
+          const entry = wildcard + labels.join('.') + suffix
+          fc.pre(isValidAllowedDomainEntry(entry))
+          const { hostPattern, port = 443 } = splitDomainPatternPort(entry)
+          // Of `*.[a.b]` the brackets are dropped, as they are of `[a.b]`.
+          const base = canonicalizeHost(hostPattern.replace(/^\*\./, ''))!
+          const host = hostPattern.startsWith('*.') ? `any.${base}` : base
+          expect(isValidHost(host)).toBe(true)
+          expect(canonicalizeHost(host)).toBe(host)
+          expect(matchesDomainPatternWithPort(host, port, entry)).toBe(true)
+          // Never a whole top-level domain: no label here is `other`.
+          expect(
+            matchesDomainPattern(`other.${host.split('.').pop()}`, entry),
+          ).toBe(false)
+        },
+      ),
+      { numRuns: 1000, examples: [[['[a', 'b]'], '*.', '']] },
+    )
   })
 })
 
@@ -59,6 +143,19 @@ describe('isInjectHostCoveredByAllowedDomains', () => {
         '*.api.example.com',
       ]),
     ).toBe(false)
+  })
+
+  test('compares hosts, not their spellings', () => {
+    expect(
+      isInjectHostCoveredByAllowedDomains('Bücher.example', [
+        'xn--bcher-kva.example',
+      ]),
+    ).toBe(true)
+    expect(
+      isInjectHostCoveredByAllowedDomains('*.xn--bcher-kva.example', [
+        '*.bücher.example',
+      ]),
+    ).toBe(true)
   })
 
   test('ignores :port suffixes on allowedDomains entries', () => {

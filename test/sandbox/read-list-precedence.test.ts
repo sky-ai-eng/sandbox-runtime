@@ -17,6 +17,7 @@ import type {
 } from '../../src/sandbox/sandbox-config.js'
 import type { FsReadRestrictionConfig } from '../../src/sandbox/sandbox-schemas.js'
 import { wrapCommandWithSandboxMacOS } from '../../src/sandbox/macos-sandbox-utils.js'
+import { forgetCommandWrites } from '../../src/sandbox/host-programs.js'
 import { isAtOrUnder } from '../../src/sandbox/sandbox-utils.js'
 import {
   countMounts,
@@ -105,6 +106,9 @@ const stdoutOf = (wrapped: string): string =>
   spawnSync(wrapped, { shell: true, encoding: 'utf8', timeout: 10000 }).stdout
 
 describe.if(!isWindows)('precedence between the read lists', () => {
+  // The links here are the user's own, unless a case says otherwise.
+  beforeEach(forgetCommandWrites)
+
   beforeAll(() => {
     for (const file of [
       TOKEN,
@@ -344,16 +348,16 @@ describe.if(!isWindows)('precedence between the read lists', () => {
 
     for (const kind of ['denyRead', 'credential deny'] as const) {
       it(`${kind} on their folders: they are readable, what lies beside them is not`, async () => {
-        const { trustBundlePath, certPath, keyPath } =
-          SandboxManager.getMitmCA()!
+        const { trustBundlePath, certPath } = SandboxManager.getMitmCA()!
         for (const own of [trustBundlePath, certPath, JAR]) {
           expect(await reading(`head -c 10 '${own}'`, kind, dirname(own))).toBe(
             readFileSync(own, 'utf8').slice(0, 10),
           )
         }
-        expect(dirname(keyPath)).toBe(dirname(certPath))
+        const beside = join(dirname(certPath), 'beside')
+        writeFileSync(beside, CONTENT)
         expect(
-          await reading(`echo ran; cat '${keyPath}'`, kind, dirname(certPath)),
+          await reading(`echo ran; cat '${beside}'`, kind, dirname(certPath)),
         ).toBe('ran\n')
       })
 
@@ -532,12 +536,12 @@ describe.if(!isWindows)('precedence between the read lists', () => {
       expect(countMounts(inner, '--tmpfs', '/usr')).toBe(1)
       expect(countMounts(inner, '--ro-bind', '/usr/bin', '/usr/bin')).toBe(1)
 
+      // Which hides every shell the sandbox could be started with.
       for (const allowRead of [['/usr'], ['/usr/bin']]) {
-        const wrapped = await wrap('credential deny', '/', { allowRead })
-        expect(countMounts(wrapped, '--tmpfs', '/usr')).toBe(1)
-        expect(
-          countMounts(wrapped, '--ro-bind', allowRead[0]!, allowRead[0]!),
-        ).toBe(0)
+        const refusal = wrap('credential deny', '/', { allowRead }).catch(
+          String,
+        )
+        expect(await refusal).toContain('the configuration denies reading')
       }
     })
   })
@@ -734,6 +738,9 @@ describe.if(!isWindows)('precedence between the read lists', () => {
       expect(denies(profile, TOKEN)).toBe(true)
     })
 
+    // With the links where no command can replace them.
+    const linksStay = { allowWrite: [join(ROOT, 'elsewhere')] }
+
     it.each<[string, string, boolean]>([
       [join(LINKED_DIR, 'deep'), join(LINKED_DIR, 'deep', 'token'), true],
       [join(LINKED_DIR, 'deep'), DEEP_TOKEN, true],
@@ -746,17 +753,16 @@ describe.if(!isWindows)('precedence between the read lists', () => {
     ])(
       'an allow is emitted under both spellings of its name: %s, %s: %p',
       (allow, file, matches) => {
-        const profile = profileOf({
-          denyOnly: [VAULT],
-          allowWithinDeny: [allow],
-        })
-        expect(allows(profile, file)).toBe(matches)
+        const config = { denyOnly: [VAULT], allowWithinDeny: [allow] }
+        expect(allows(profileOf(config, linksStay), file)).toBe(matches)
       },
     )
 
     it('both spellings of an allow count against the denies around it', () => {
       const nested = { denyOnly: [DEEP], allowWithinDeny: [LINKED_DIR] }
-      expect(lateDenies(profileOf(nested))).toContain(`  (subpath "${DEEP}")\n`)
+      expect(lateDenies(profileOf(nested, linksStay))).toContain(
+        `  (subpath "${DEEP}")\n`,
+      )
 
       const minus = (allow: string): string =>
         `(require-not (subpath "${allow}"))`
@@ -764,7 +770,9 @@ describe.if(!isWindows)('precedence between the read lists', () => {
         denyOnly: [join(VAULT, '**', 'token')],
         allowWithinDeny: [join(LINKED_DIR, 'deep', 'token')],
       }
-      expect(lateDenies(profileOf(covered))).toContain(minus(DEEP_TOKEN))
+      expect(lateDenies(profileOf(covered, linksStay))).toContain(
+        minus(DEEP_TOKEN),
+      )
       expect(unlinkDenies(covered, [VAULT])).toContain(minus(DEEP_TOKEN))
       expect(
         unlinkDenies(
@@ -782,6 +790,7 @@ describe.if(!isWindows)('precedence between the read lists', () => {
               allowWithinDeny: [own],
               ownAllowWithinDeny: [own],
             }),
+            linksStay,
           ),
         ),
       ).toContain(`  (require-all (subpath "${VAULT}") ${minus(SIBLING)})\n`)

@@ -32,6 +32,16 @@ On Linux and Windows, `denyWrite` also wins when its entry is at or above the `a
 
 A `denyRead` entry that is more specific than the `allowRead` region around it stays denied. With `allowRead: ["."]`, both `denyRead: ["**/.env"]` and `denyRead: ["./secrets"]` still apply.
 
+## `allowRead` through links (Linux and macOS)
+
+An `allowRead` entry is not opened when its path goes through a symbolic link that a sandboxed command could have put there: a link in a folder you can write, inside a path that this command, or an earlier one of the same process, may write. Otherwise a command could replace `src` with a link to a denied folder, and with `allowRead: ["./src/out"]` the next command could read that folder's `out`. A pattern in `allowWrite` counts here as the whole folder it starts in.
+
+This applies to your own links too, since the sandbox cannot tell them apart, and a `denyWrite` on the link does not change it. With `data` a link to `/mnt/data`, and `denyRead: ["/mnt"]`, the entry `./data/set1` opens nothing. Name the path the link leads to: `allowRead: ["/mnt/data/set1"]`. With `SRT_DEBUG` set, a warning names the entry and the link.
+
+A link elsewhere is followed, including one that a command of an earlier process left where commands can no longer write. As root with `allowWrite: ["/"]`, no link is elsewhere, so `/lib` is not followed either. On Linux, a command that still runs with a wider `allowWrite` than the next one has can put a link on the path after the next one is checked and before it starts, and that link is followed.
+
+An entry that is itself a link opens only the link on macOS. On Linux it opens what the link leads to, under the link's name, if one `denyRead` entry covers both and no command could have put the link there.
+
 ## Writes through links (Linux and macOS)
 
 A write is judged by where it lands, after symbolic links are followed. A link inside an allowed write path that leads out of it gives a command nothing, and the write is refused. On Linux, a file outside the allowed write paths that already has a hard link inside one can be written through that link (a sandboxed command cannot create such a link), and on macOS nothing is promised for such a file.
@@ -58,6 +68,20 @@ Examples:
 - `"denyWrite": [".env"]` denies writes to `.env`, even if the current directory is allowed.
 
 On macOS, a `denyWrite` pattern also keeps in place each directory it runs through. With `denyWrite: ["packages/*/dist"]`, a directory directly in `packages/` cannot be renamed, removed, or created, so a command cannot move a `dist` out of the pattern, write to it, and move it back. Files in `packages/` are not affected. The directories a `**` spans are left movable: with `denyWrite: ["src/**/secrets"]`, a directory in `src/` can be renamed, or moved to an allowed write path outside `src/`, where the `secrets` in it is not denied.
+
+#### Denies through symbolic links on macOS
+
+A `denyRead` or `denyWrite` entry whose path goes through a symbolic link also denies the path it leads to, whether or not anything is there yet. `/tmp`, `/var`, and `/etc` are such links on every Mac: `/tmp/secret` denies `/private/tmp/secret`.
+
+- A command cannot remove, rename, or replace a link on the way to either entry, or change the permissions of a directory above that link. Both fail with `Operation not permitted`.
+- A command cannot create a directory that is missing on the way to a `denyWrite` entry. With `denyWrite: ["build/secret"]` and no `build`, `mkdir build` fails with `Operation not permitted`.
+- Where a directory of your own on the way cannot be searched (`chmod 000`), the sandbox cannot see what is in it, and denies that directory whole.
+- Where the sandbox cannot tell what an entry leads to, such as a link to a name that is too long, no command starts. The error begins with `Cannot deny access to` and names the path.
+- An entry that is a link to `/`, or to something in `/dev`, denies only the link.
+- Of a pattern, only the part before its first wildcard is followed. With `denyWrite: ["packages/*/secret"]` and `packages/a` a link to another writable directory, the `secret` in that directory is not denied. Name the directory in an entry of its own.
+- A link's target that goes up with `..` from `/System/Volumes/Data/Users`, or from another folder there that macOS also shows at `/`, leads somewhere else than the entry denies. Name the path itself.
+- Links are followed when the command is wrapped. A link that something outside the sandbox changes while the command runs is not followed again.
+- An `allowWrite` entry allows the path a link leads to only for a path under `/tmp` or `/var` that exists when the command is wrapped. Write `/private/tmp/new` to allow one that does not exist yet.
 
 ### Linux
 

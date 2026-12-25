@@ -7,7 +7,8 @@ import { randomBytes } from 'node:crypto'
 import * as fs from 'fs'
 import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { endianness, tmpdir } from 'node:os'
+import { createServer } from 'node:net'
+import { endianness, homedir, tmpdir } from 'node:os'
 import path, { join } from 'node:path'
 import { buildJavaToolOptions } from './java-proxy-agent.js'
 import { readNamesOf, writeNamesOf } from './path-entries.js'
@@ -24,19 +25,41 @@ import {
   isStrictlyUnder,
   properAncestors,
   nameLocation,
+  pathSpellings,
+  ripgrepConfigDenyPaths,
   getDangerousDirectories,
   workingDirectory,
   scanMandatoryDenyPaths,
   DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
+  wayOfAllowed,
+  warnOfPlantableLink,
 } from './sandbox-utils.js'
 import type {
   FsReadRestrictionConfig,
   FsWriteRestrictionConfig,
 } from './sandbox-schemas.js'
-import { getApplySeccompBinaryPath } from './generate-seccomp-filter.js'
+import {
+  applySeccompRefusal,
+  getApplySeccompBinaryPath,
+} from './generate-seccomp-filter.js'
+import {
+  BWRAP,
+  SOCAT,
+  findHostProgram,
+  hostProgram,
+  hostProgramError,
+  linkJudge,
+  namesOnTheWay,
+  noteCommandWrites,
+  plainShells,
+} from './host-programs.js'
+import { makeSocketDir, removeSocketDir } from './socket-dirs.js'
 import type { SeccompConfig } from './sandbox-config.js'
+import { HALF_CLOSED } from './tls-terminate-proxy.js'
 
 export interface LinuxNetworkBridgeContext {
+  /** Holds the sockets, and nothing else. */
+  socketDir: string
   httpSocketPath: string
   socksSocketPath: string
   httpBridgeProcess: ChildProcess
@@ -77,6 +100,12 @@ export interface LinuxSandboxParams {
    * sandbox cannot write the bind sources even if allowWrite covers it.
    */
   maskedFileStoreDir?: string
+  /**
+   * Paths denied because no mask can stand in for them. Applied when there
+   * is no `readConfig` (`filesystem.disabled`), as the masks are; a
+   * `readConfig` lists them itself.
+   */
+  degradeToDenyPaths?: readonly string[]
   enableWeakerNestedSandbox?: boolean
   /** Lets the command undo the write denies: see {@link NESTED_USERNS_ENV}. */
   allowNestedUserNamespaces?: boolean
@@ -433,10 +462,10 @@ function dotGitKindAt(dotGitPath: string): DotGitKind {
 }
 
 /**
- * The part of the mandatory deny set that follows from the cwd alone: the
- * dangerous files and directories resolved against it, plus `.git/hooks` and
- * (unless the caller allows git config) `.git/config`, or a `.git` that is a
- * file.
+ * The part of the mandatory deny set that follows from the cwd and the
+ * environment alone: the dangerous files and directories resolved against the
+ * cwd, plus `.git/hooks` and (unless the caller allows git config)
+ * `.git/config`, or a `.git` that is a file, and ripgrep's config file.
  * {@link linuxGetMandatoryDenyPaths} adds what its scan finds below the cwd
  * on top of these. Split out so a consumer that must not scan — the
  * violation monitor, which needs the same denies to judge a write bwrap
@@ -448,7 +477,6 @@ export function linuxGetCwdMandatoryDenyPaths(
   allowIdeDirectories = false,
 ): string[] {
   const cwd = process.cwd()
-  // Note: Settings files are added at the callsite in sandbox-manager.ts
   const denyPaths = [
     // Dangerous files in CWD
     ...getDangerousFiles(allowGitmodules).map(f => path.resolve(cwd, f)),
@@ -456,6 +484,7 @@ export function linuxGetCwdMandatoryDenyPaths(
     ...getDangerousDirectories(allowIdeDirectories).map(d =>
       path.resolve(cwd, d),
     ),
+    ...ripgrepConfigDenyPaths(),
   ]
 
   // Only the cwd's own: a .git file below it is git's to rewrite and remove
@@ -539,6 +568,106 @@ async function linuxGetMandatoryDenyPaths(
 // file on the host as a mount point. These persist after bwrap exits and must
 // be cleaned up explicitly.
 const bwrapMountPoints: Set<string> = new Set()
+
+// Those of them that are sockets made here (see makeSocketMountPoints), each
+// with a descriptor of its socket. One socket serves a whole directory.
+const socketMountPoints = new Map<string, number>()
+
+// Those descriptors. They stay open until the clean-up, because an inode
+// number is given to another file as soon as nothing holds its own.
+const heldSockets: number[] = []
+
+/** Whether the file `fd` was opened on is what is at `p`. */
+function isAt(fd: number, p: string): boolean {
+  const { dev, ino } = fs.fstatSync(fd)
+  const there = fs.lstatSync(p, { throwIfNoEntry: false })
+  return there?.ino === ino && there.dev === dev
+}
+
+/**
+ * Whether the socket made here is still what is at `mountPoint`. Another
+ * program's may be there by now.
+ */
+function isOurSocket(mountPoint: string): boolean {
+  const fd = socketMountPoints.get(mountPoint)
+  return fd !== undefined && isAt(fd, mountPoint)
+}
+
+/**
+ * Make the mount point of each placeholder in `dests` a socket.
+ *
+ * bubblewrap makes an empty regular file, and listing a directory shows what
+ * the mount point is, not the device mounted on it. So git took each one for
+ * an untracked file, and `git add -A` failed on the device it found there. It
+ * passes over a socket, and still refuses to check a file out over one.
+ *
+ * Best effort: where no socket can be made, bubblewrap makes its file.
+ */
+function makeSocketMountPoints(
+  dests: readonly string[],
+  bwrap: string | null,
+): void {
+  const cwd = workingDirectory()
+  // A program outside the sandbox that reads its settings at one of these
+  // paths fails on a socket where it reads nothing from an empty file. Such
+  // files are in the home directory, git's own config among them.
+  if (
+    cwd === undefined ||
+    pathSpellings(homedir()).some(home => isAtOrUnder(home, cwd))
+  ) {
+    return
+  }
+  // git lists nothing in a .git.
+  const listed = dests.filter(
+    dest => isAtOrUnder(dest, cwd) && !dest.split('/').includes('.git'),
+  )
+  if (listed.length === 0 || !bwrapMountsOnSockets(bwrap)) return
+
+  for (const dir of new Set(listed.map(dest => path.dirname(dest)))) {
+    let fd: number | undefined
+    const server = createServer()
+    // What fails is seen by the link below, before any event.
+    server.on('error', () => {})
+    try {
+      // Through the descriptor: a socket's address has room for 107 bytes.
+      fd = fs.openSync(dir, O_PATH | fs.constants.O_DIRECTORY)
+      const parent = `/proc/self/fd/${fd}`
+      // On a Windows drive the files are made already (makeableMountPoint).
+      if (fs.statfsSync(parent).type === V9FS_MAGIC) continue
+      const bound = `${parent}/.srt-${randomBytes(8).toString('hex')}`
+      // Bound when this returns. `exclusive`, or a cluster worker would have
+      // its primary bind the path, where the descriptor is another one.
+      server.listen({ path: bound, exclusive: true })
+      const socket = fs.openSync(bound, O_PATH | fs.constants.O_NOFOLLOW)
+      heldSockets.push(socket)
+      // THREAT: a command still running in this directory could put a symlink
+      // in place of the bound name, before this or before a link below is
+      // made, and the mount would land where it leads.
+      if (!fs.fstatSync(socket).isSocket()) throw new Error('it was replaced')
+      for (const dest of listed) {
+        if (path.dirname(dest) !== dir) continue
+        const entry = `${parent}/${path.basename(dest)}`
+        try {
+          fs.linkSync(bound, entry)
+        } catch (err) {
+          // Something is there by now, which bubblewrap mounts on.
+          if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue
+          throw err
+        }
+        if (isAt(socket, entry)) socketMountPoints.set(dest, socket)
+        else fs.unlinkSync(entry)
+      }
+    } catch (err) {
+      logForDebugging(
+        `[Sandbox Linux] No socket as a mount point in ${dir}, so git lists the placeholders there: ${err}`,
+      )
+    } finally {
+      // Removes the bound name. The links to it stay.
+      server.close()
+      if (fd !== undefined) fs.closeSync(fd)
+    }
+  }
+}
 
 // The source of the empty-directory mount points: at most one at a time, made
 // on first use, reused while a sandbox is running, and removed with the mount
@@ -1060,7 +1189,7 @@ export function cleanupBwrapMountPoints(opts?: { force?: boolean }): void {
       // Only remove if it's still the empty file/directory bwrap created.
       // If something else has written real content, leave it alone.
       const stat = fs.statSync(mountPoint)
-      if (stat.isFile() && stat.size === 0) {
+      if ((stat.isFile() && stat.size === 0) || isOurSocket(mountPoint)) {
         fs.unlinkSync(mountPoint)
         logForDebugging(
           `[Sandbox Linux] Cleaned up bwrap mount point (file): ${mountPoint}`,
@@ -1081,6 +1210,8 @@ export function cleanupBwrapMountPoints(opts?: { force?: boolean }): void {
     }
   }
   bwrapMountPoints.clear()
+  socketMountPoints.clear()
+  for (const fd of heldSockets.splice(0)) fs.closeSync(fd)
   if (emptyMountSourceDir !== undefined) {
     try {
       // rmdirSync, not a recursive remove: it neither follows a symlink nor
@@ -1145,6 +1276,8 @@ export type LinuxDependencyOptions = {
   seccompConfig?: SeccompConfig
   bwrapPath?: string
   socatPath?: string
+  /** Whether the seccomp helper is not needed. */
+  allowAllUnixSockets?: boolean
 }
 
 function isExecutable(p: string): boolean {
@@ -1166,8 +1299,12 @@ export function getLinuxDependencyStatus(
   // argv0 mode: apply-seccomp is compiled into the caller's binary — skip
   // the on-disk lookup and trust that applyPath resolves inside bwrap.
   return {
-    hasBwrap: bwrapPath ? isExecutable(bwrapPath) : whichSync('bwrap') !== null,
-    hasSocat: socatPath ? isExecutable(socatPath) : whichSync('socat') !== null,
+    hasBwrap: bwrapPath
+      ? isExecutable(bwrapPath)
+      : hostProgramError(BWRAP) === null,
+    hasSocat: socatPath
+      ? isExecutable(socatPath)
+      : hostProgramError(SOCAT) === null,
     hasSeccompApply: seccompConfig?.argv0
       ? true
       : getApplySeccompBinaryPath(seccompConfig?.applyPath) !== null,
@@ -1180,7 +1317,8 @@ export function getLinuxDependencyStatus(
 export function checkLinuxDependencies(
   opts?: LinuxDependencyOptions,
 ): SandboxDependencyCheck {
-  const { seccompConfig, bwrapPath, socatPath } = opts ?? {}
+  const { seccompConfig, bwrapPath, socatPath, allowAllUnixSockets } =
+    opts ?? {}
   const errors: string[] = []
   const warnings: string[] = []
 
@@ -1191,22 +1329,30 @@ export function checkLinuxDependencies(
     if (isExecutable(bwrapPath)) usableBwrap = bwrapPath
     else errors.push(`bubblewrap (bwrap) not executable at ${bwrapPath}`)
   } else {
-    usableBwrap = whichSync('bwrap')
-    if (usableBwrap === null) errors.push('bubblewrap (bwrap) not installed')
+    usableBwrap = findHostProgram(BWRAP.name)
+    const bwrapError = hostProgramError(BWRAP)
+    if (bwrapError !== null) errors.push(bwrapError)
   }
 
   if (socatPath) {
     if (!isExecutable(socatPath))
       errors.push(`socat not executable at ${socatPath}`)
-  } else if (whichSync('socat') === null) {
-    errors.push('socat not installed')
+  } else {
+    const socatError = hostProgramError(SOCAT)
+    if (socatError !== null) errors.push(socatError)
   }
 
   if (
     !seccompConfig?.argv0 &&
     getApplySeccompBinaryPath(seccompConfig?.applyPath) === null
   ) {
-    warnings.push('seccomp not available - unix socket access not restricted')
+    const refusal = allowAllUnixSockets
+      ? null
+      : applySeccompRefusal(seccompConfig?.applyPath)
+    if (refusal !== null) errors.push(refusal)
+    else {
+      warnings.push('seccomp not available - unix socket access not restricted')
+    }
   }
 
   const uid0Error = uid0SandboxError({
@@ -1234,8 +1380,9 @@ export const OLDEST_FULLY_SUPPORTED_BWRAP_VERSION = '0.5.0'
 // answered for another binary. A probe that got no answer is kept too, as
 // null: it can block for the whole timeout, and callers ask several times
 // during one start-up.
-// INVARIANT: the version decides a warning and nothing else. No mount plan may
-// rest on it: one slow start would then decide for the life of the process.
+// INVARIANT: the version decides a warning, and what kind of file a mount point
+// is (see makeSocketMountPoints), never what is mounted: one slow start decides
+// for the life of the process.
 const bwrapVersions = new Map<string, string | null>()
 
 /** The version `bwrap --version` reports, or null when it could not be asked. */
@@ -1271,6 +1418,15 @@ function compareVersions(a: string, b: string): number {
     if (difference !== 0) return difference
   }
   return 0
+}
+
+/** Whether bubblewrap takes a socket as a file bind's mount point. */
+function bwrapMountsOnSockets(bwrap: string | null): boolean {
+  const version = bwrap === null ? null : probeBwrapVersion(bwrap)
+  return (
+    version !== null &&
+    compareVersions(version, OLDEST_FULLY_SUPPORTED_BWRAP_VERSION) >= 0
+  )
 }
 
 /**
@@ -1329,9 +1485,9 @@ export function uid0SandboxError({
 const uid0UserNamespaceProbes = new Map<string, string | null>()
 
 /**
- * Run `bwrap --unshare-user --dev-bind / / true` once and report whether this
- * kernel actually refuses to map uid 0. `null` means it does not, so there is
- * nothing to report; otherwise bubblewrap's own first stderr line, or the
+ * Run `bwrap --unshare-user --dev-bind / / /bin/sh -c :` once and report
+ * whether this kernel actually refuses to map uid 0. `null` means it does not,
+ * so there is nothing to report; otherwise bubblewrap's own first stderr line, or the
  * empty string when the probe could not be run at all and the prediction
  * stands unaided.
  */
@@ -1341,7 +1497,8 @@ function probeUid0UserNamespace(bwrap: string): string | null {
 
   const probe = spawnSync(
     bwrap,
-    ['--unshare-user', '--dev-bind', '/', '/', 'true'],
+    // THREAT: this is no sandbox, so what it runs is named by its path.
+    ['--unshare-user', '--dev-bind', '/', '/', '/bin/sh', '-c', ':'],
     {
       timeout: 5000,
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -1391,15 +1548,37 @@ export async function initializeLinuxNetworkBridge(
   socksProxyPort: number,
   socatPath?: string,
 ): Promise<LinuxNetworkBridgeContext> {
-  const socat = socatPath ?? 'socat'
-  const socketId = randomBytes(8).toString('hex')
-  const httpSocketPath = join(tmpdir(), `claude-http-${socketId}.sock`)
+  const socat = socatPath ?? hostProgram(SOCAT)
+  const socketDir = makeSocketDir('srt-bridge-')
+  try {
+    return await startBridges(httpProxyPort, socksProxyPort, socat, socketDir)
+  } catch (error) {
+    removeSocketDir(socketDir)
+    throw error
+  }
+}
+
+/**
+ * How long a relay stays once one side has ended and nothing more comes from
+ * the other. socat's own 0.5 s would lose the answer to a client that ends its
+ * side and waits. As long as the proxies wait (see relayTunnel).
+ */
+const SOCAT_WAIT = `-t${HALF_CLOSED.silentMs / 1000}`
+
+async function startBridges(
+  httpProxyPort: number,
+  socksProxyPort: number,
+  socat: string,
+  socketDir: string,
+): Promise<LinuxNetworkBridgeContext> {
+  const httpSocketPath = join(socketDir, 'http.sock')
   // Only allocated when ports differ; in the mux case the SOCKS side
   // reuses httpSocketPath.
-  const socksSocketPath = join(tmpdir(), `claude-socks-${socketId}.sock`)
+  const socksSocketPath = join(socketDir, 'socks.sock')
 
   // Start HTTP bridge
   const httpSocatArgs = [
+    SOCAT_WAIT,
     `UNIX-LISTEN:${httpSocketPath},fork,reuseaddr`,
     `TCP:localhost:${httpProxyPort},keepalive,keepidle=10,keepintvl=5,keepcnt=3`,
   ]
@@ -1444,6 +1623,7 @@ export async function initializeLinuxNetworkBridge(
   } else {
     socksSockPath = socksSocketPath
     const socksSocatArgs = [
+      SOCAT_WAIT,
       `UNIX-LISTEN:${socksSocketPath},fork,reuseaddr`,
       `TCP:localhost:${socksProxyPort},keepalive,keepidle=10,keepintvl=5,keepcnt=3`,
     ]
@@ -1530,6 +1710,7 @@ export async function initializeLinuxNetworkBridge(
   }
 
   return {
+    socketDir,
     httpSocketPath,
     socksSocketPath: socksSockPath,
     httpBridgeProcess,
@@ -1550,16 +1731,6 @@ export async function initializeLinuxNetworkBridge(
  * both. A wrap with no helper gives bubblewrap --disable-userns instead.
  */
 const NESTED_USERNS_ENV = 'SRT_ALLOW_NESTED_USERNS'
-
-/**
- * The assignment the helper's command line starts with, so that the variable
- * holds what the configuration says: the wrap reaches the helper through a
- * shell, whose start-up files (BASH_ENV) could set it after bubblewrap cleared
- * it, and an assignment before a command is made after those.
- */
-function helperEnvironmentPrefix(allowNestedUserNamespaces: boolean): string {
-  return `${NESTED_USERNS_ENV}=${allowNestedUserNamespaces ? '1' : '0'} `
-}
 
 // Keyed by path, like the uid-0 probe. Only an answer is kept: a probe that
 // failed is made again the next time.
@@ -1593,29 +1764,31 @@ export function bwrapCanDisableUserns(bwrap: string): boolean {
 
 let noUsernsLimitLogged = false
 
+/** How apply-seccomp is started, which takes the command after it. */
+type SeccompHelper = { path: string; env: Record<string, string> }
+
 /**
  * Resolve how to invoke apply-seccomp: either a standalone binary path, or a
- * multicall-binary prefix that dispatches on the ARGV0 env var.
- *
- * Returns a shell-ready string ending in a trailing space — callers append
- * quote([shell, '-c', cmd]). Returns undefined when seccomp is
- * unavailable (no argv0, no binary found).
+ * multicall binary that dispatches on the ARGV0 env var. Returns undefined
+ * when seccomp is unavailable (no argv0, no binary found).
  *
  * When argv0 is set, applyPath is used verbatim (no existence check); the
  * caller is responsible for ensuring it resolves inside the bwrap namespace.
  */
-function resolveApplySeccompPrefix(
+function resolveApplySeccomp(
   applyPath: string | undefined,
   argv0: string | undefined,
-): string | undefined {
+  allowNestedUserNamespaces: boolean,
+): SeccompHelper | undefined {
+  const env = { [NESTED_USERNS_ENV]: allowNestedUserNamespaces ? '1' : '0' }
   if (argv0) {
     if (!applyPath) {
       throw new Error('seccompConfig.argv0 requires seccompConfig.applyPath')
     }
-    return `ARGV0=${quote([argv0])} ${quote([applyPath])} `
+    return { path: applyPath, env: { ...env, ARGV0: argv0 } }
   }
-  const binary = getApplySeccompBinaryPath(applyPath)
-  return binary ? `${quote([binary])} ` : undefined
+  const path = getApplySeccompBinaryPath(applyPath)
+  return path === null ? undefined : { path, env }
 }
 
 /**
@@ -1638,8 +1811,8 @@ function resolveApplySeccompPrefix(
  *
  * INVARIANT: these lines start no program. They run before the seccomp
  * filter is on, so anything found on `PATH` here would run without it. That
- * is why they poll without a pause: `sleep` is a program in all three
- * shells.
+ * is why they poll without a pause: `sleep` is a program in every shell that
+ * is `/bin/sh` somewhere.
  *
  * No `!`: shell-quote would put a backslash before it that the shell keeps.
  * No `%1`: dash resolves no job outside an interactive shell.
@@ -1659,26 +1832,22 @@ const RELAYS_LISTEN = [
   '  _srt_now=$((${_srt_now%.*} * 100 + 1${_srt_now#*.}))',
   '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 30 ] || break',
   'done',
-  'unset _srt_since _srt_now _srt_up _srt_counts _srt_kind _srt_skip _srt_inuse _srt_http _srt_socks',
 ]
 
 /**
- * Build the command that runs inside the sandbox.
- * Sets up HTTP proxy on port 3128 and SOCKS proxy on port 1080
+ * The script that sets up the HTTP proxy on port 3128 and the SOCKS proxy on
+ * port 1080 inside the sandbox, and then runs `command`, a line of shell. For
+ * any of plainShells(), and whichever shell `/bin/sh` is.
  */
-function buildSandboxCommand(
+function buildSandboxScript(
   httpSocketPath: string,
   socksSocketPath: string,
-  userCommand: string,
-  applySeccompPrefix: string | undefined,
-  shell?: string,
-  socatPath?: string,
+  command: string,
+  socatPath: string,
 ): string {
-  // Default to bash for backward compatibility
-  const shellPath = shell || 'bash'
-  // Host filesystem is bind-mounted into the sandbox, so an explicit
-  // socatPath resolves to the same binary inside bwrap.
-  const socat = quote([socatPath ?? 'socat'])
+  // Host filesystem is bind-mounted into the sandbox, so socatPath resolves
+  // to the same binary inside bwrap.
+  const socat = quote([socatPath, SOCAT_WAIT])
   // socat's own backlog is 5. A connection that finds the queue full is
   // dropped, and tried again after 1 s, then 2 s, 4 s and so on: of a package
   // installer's burst, some wait for a minute. The kernel caps the number.
@@ -1688,34 +1857,60 @@ function buildSandboxCommand(
   // nothing listens; one that takes IPv4 refuses a client to which `localhost`
   // is ::1 and that tries no second address. So the family is named: IPv6 with
   // IPv4 mapped in, which serves both, and IPv4 alone where that fails.
-  const relay = (port: number, socketPath: string): string =>
-    `{ ${socat} TCP6-LISTEN:${port},ipv6only=0,${listen} UNIX-CONNECT:${socketPath} || ` +
-    `exec ${socat} TCP4-LISTEN:${port},${listen} UNIX-CONNECT:${socketPath}; } >/dev/null 2>&1 &`
-  const socatCommands = [
+  const relay = (port: number, socketPath: string): string => {
+    const connect = quote([`UNIX-CONNECT:${socketPath}`])
+    return (
+      `{ ${socat} TCP6-LISTEN:${port},ipv6only=0,${listen} ${connect} || ` +
+      `exec ${socat} TCP4-LISTEN:${port},${listen} ${connect}; } >/dev/null 2>&1 &`
+    )
+  }
+  return [
     relay(3128, httpSocketPath),
     '_srt_http=$!',
     relay(1080, socksSocketPath),
     '_srt_socks=$!',
     // The trap saves the status the script is exiting with and exits with
-    // it. A bare `exit` inside an EXIT trap is not portable: bash and dash
-    // keep the script's status, zsh takes the status of the trap's own last
-    // command (the kill), so under zsh a failing command reported 0. Single
-    // quotes, so $? and $rc are read when the trap runs, not when it is set.
-    "trap 'rc=$?; kill %1 %2 2>/dev/null; exit $rc' EXIT",
+    // it: a bare `exit` in an EXIT trap leaves the status to the shell.
+    // Single quotes, so $? and $rc are read when the trap runs, not when it
+    // is set.
+    `trap 'rc=$?; kill "$_srt_http" "$_srt_socks" 2>/dev/null; exit $rc' EXIT`,
     ...RELAYS_LISTEN,
-  ]
+    // Last, so that the relays have made their Unix sockets when the command
+    // line is the seccomp helper's.
+    command,
+  ].join('\n')
+}
 
-  // apply-seccomp runs after socat so socat can still create Unix sockets.
-  if (applySeccompPrefix) {
-    const applySeccompCmd =
-      applySeccompPrefix + quote([shellPath, '-c', userCommand])
-    const innerScript = [...socatCommands, applySeccompCmd].join('\n')
-    return `${shellPath} -c ${quote([innerScript])}`
-  } else {
-    const innerScript = [...socatCommands, `eval ${quote([userCommand])}`].join(
-      '\n',
-    )
-    return `${shellPath} -c ${quote([innerScript])}`
+/**
+ * Whether `program` can be started inside the sandbox that `mounts` make: the
+ * mounts of generateFilesystemArgs, `--tmpfs` with a destination and binds
+ * with a source and a destination, in the order bubblewrap makes them.
+ */
+function mountsShow(mounts: readonly string[], program: string): boolean {
+  try {
+    const real = realPathOf(program)
+    for (const name of namesOnTheWay(program)) {
+      // Of the last mount over it. A tmpfs has no source.
+      let source: string | undefined
+      let dest = ''
+      for (let i = 0; i < mounts.length; ) {
+        const words = mounts[i] === '--tmpfs' ? 2 : 3
+        const over = mounts[i + words - 1]!
+        if (isAtOrUnder(name, over)) {
+          dest = over
+          source = words === 3 ? mounts[i + 1] : undefined
+        }
+        i += words
+      }
+      if (source === undefined) return false
+      const shown = path.join(source, path.relative(dest, name))
+      if (realPathOf(shown) !== realPathOf(name)) return false
+      // Bound under the name of a link, it is the file itself there.
+      if (dest === name && realPathOf(name) === real) return true
+    }
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -1851,6 +2046,21 @@ function ancestorPinArgs(
  * path is visible, the source says which inode was vetted for it. */
 type RestoredMount = { source: string; dest: string }
 
+/** An allowed path as it goes back over a read deny. `source`, what the path
+ * leads to, is undefined where nothing there resolves: the name would then be
+ * the only one, and it must never be a mount's. */
+type CarveOut = {
+  path: string
+  /** Where the name lives: its parent directories resolved, its last component
+   * as written. This decides which read deny an allowRead entry is an
+   * exception to: one that is a symlink names the link, and re-allows nothing
+   * the link points at. */
+  dest: string
+  source: string | undefined
+  /** A file of the library's own. */
+  isOwn?: boolean
+}
+
 /**
  * Mount a tmpfs over a read-denied directory, then restore the allowed write
  * paths and allowRead paths the tmpfs just wiped. Returns the mounts it
@@ -1864,24 +2074,18 @@ function pushReadDenyDirMounts(
      *  a read deny is mounted where its path resolves (readDenyMountOf's
      *  landing in the caller), never on a symlink. */
     landing: string
-    allowedWritePaths: readonly string[]
-    readAllowPaths: readonly string[]
-    /** Where a path resolves to, and whether that is a resolution at all:
-     * an unresolved answer is the spelling itself, which must never become a
-     * mount source (canonicalLocationOf in the caller). */
-    resolve: (p: string) => { canonical: string; resolved: boolean }
+    allowedWrites: readonly CarveOut[]
+    allowedReads: readonly CarveOut[]
     /** What the read section hides at or around a resolved target, other
      * than this tmpfs and the denies above it (readDenialAround bound to
      * this unit's landing in the caller). */
     readDenialAround: (target: string) => string | undefined
-    /** Where a path's name lives (nameLocationOf in the caller). */
-    nameLocation: (p: string) => string
   },
 ): { restoredWrites: RestoredMount[]; restoredReads: RestoredMount[] } {
-  const { landing, allowedWritePaths, readAllowPaths } = unit
+  const { landing, allowedWrites, allowedReads } = unit
   args.push('--tmpfs', landing)
 
-  // How to bind allowed path `p` back, if it is a carve-out of this unit:
+  // How to bind an allowed path back, if it is a carve-out of this unit:
   // its name must live inside the denied directory, and so must what it
   // resolves to. Parent directories may be symlinks (/lib/x is a carve-out
   // of a tmpfs on /usr, where /lib is a link to /usr/lib). A path that is
@@ -1895,11 +2099,13 @@ function pushReadDenyDirMounts(
   // if restored only at its target), from the RESOLVED source: that is the
   // path both containment checks were made against, and naming it leaves
   // bwrap nothing to re-resolve at mount time.
-  const restorePlacementOf = (p: string): RestoredMount | undefined => {
-    const dest = unit.nameLocation(p)
+  const restorePlacementOf = ({
+    path: p,
+    dest,
+    source,
+  }: CarveOut): RestoredMount | undefined => {
     if (!isAtOrUnder(dest, landing)) return undefined
-    const { canonical: source, resolved } = unit.resolve(p)
-    if (!resolved) {
+    if (source === undefined) {
       logForDebugging(
         `[Sandbox Linux] Not restoring ${p} over denyRead tmpfs ${landing}: nothing there resolves (absent, dangling or unreadable), so the only source available is the name itself`,
         { level: 'warn' },
@@ -1933,13 +2139,13 @@ function pushReadDenyDirMounts(
 
   // tmpfs wiped any earlier write binds under this path — restore them.
   const restoredWrites: RestoredMount[] = []
-  for (const writePath of allowedWritePaths) {
-    const placement = restorePlacementOf(writePath)
+  for (const allowed of allowedWrites) {
+    const placement = restorePlacementOf(allowed)
     if (placement === undefined) continue
     args.push('--bind', placement.source, placement.dest)
     restoredWrites.push(placement)
     logForDebugging(
-      `[Sandbox Linux] Re-bound write path wiped by denyRead tmpfs: ${writePath}`,
+      `[Sandbox Linux] Re-bound write path wiped by denyRead tmpfs: ${allowed.path}`,
     )
   }
 
@@ -1947,19 +2153,19 @@ function pushReadDenyDirMounts(
   // After mounting tmpfs over the denied dir, bind back the allowed subdirectories
   // so they are readable again.
   const restoredReads: RestoredMount[] = []
-  for (const allowPath of readAllowPaths) {
-    const placement = restorePlacementOf(allowPath)
+  for (const allowed of allowedReads) {
+    const placement = restorePlacementOf(allowed)
     if (placement === undefined) continue
     // Skip only if a write path was re-bound just above AND covers
-    // allowPath. A write path that's an ancestor of the deny dir isn't
-    // re-bound (it wasn't wiped), so allowPath under it still needs
+    // it. A write path that's an ancestor of the deny dir isn't
+    // re-bound (it wasn't wiped), so an allowed path under it still needs
     // its own ro-bind here.
     if (restoredWrites.some(w => isAtOrUnder(placement.dest, w.dest))) continue
     // Bind the allowed path back over the tmpfs so it's readable
     args.push('--ro-bind', placement.source, placement.dest)
     restoredReads.push(placement)
     logForDebugging(
-      `[Sandbox Linux] Re-allowed read access within denied region: ${allowPath}`,
+      `[Sandbox Linux] Re-allowed read access within denied region: ${allowed.path}`,
     )
   }
   return { restoredWrites, restoredReads }
@@ -1973,13 +2179,20 @@ async function generateFilesystemArgs(
   writeConfig: FsWriteRestrictionConfig | undefined,
   maskedFileBinds: Array<{ realPath: string; fakePath: string }> | undefined,
   maskedFileStoreDir: string | undefined,
+  degradeToDenyPaths: readonly string[] = [],
   mandatoryDenySearchDepth: number = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   allowGitConfig = false,
   allowGitmodules = false,
   allowIdeDirectories = false,
   abortSignal?: AbortSignal,
-): Promise<{ args: string[]; mandatoryDenyArgs: number }> {
+): Promise<{
+  args: string[]
+  mandatoryDenyArgs: number
+  /** Absent paths /dev/null is mounted at, on a file made for it. */
+  filePlaceholders: string[]
+}> {
   const args: string[] = []
+  const filePlaceholders: string[] = []
   const startedIn = workingDirectory()
   // fs already imported
 
@@ -2018,6 +2231,8 @@ async function generateFilesystemArgs(
   // Planned like the others, so that their ancestors are pinned and counted
   // alike, and left out at emission.
   const unmakeableDenyDests = new Set<string>()
+  // Placeholder dests that get a file as their mount point.
+  const absentFileDests = new Set<string>()
   // The shared empty directory this call's placeholders bind from, resolved at
   // most once per wrap: resolving again mid-wrap (the cached path having been
   // tampered with in between) would leave the binds already emitted pointing
@@ -2063,25 +2278,19 @@ async function generateFilesystemArgs(
     }
     return canonical
   }
-  /** Where `p` resolves to, beside whether anything was resolved at all.
-   * Answered together because the answer is the spelling itself when nothing
-   * was, and a mount source must never be one of those. */
-  const canonicalLocationOf = (
-    p: string,
-  ): { canonical: string; resolved: boolean } => ({
-    canonical: canonicalForm(p),
-    resolved: !canonicalFormUnresolved.has(p),
-  })
   /** `p` as recorded, plus its canonical location when that differs. */
   const mountForms = (p: string): string[] => {
     const canonical = canonicalForm(p)
     return canonical === p ? [p] : [p, canonical]
   }
-  // Where the name `p` lives: its parent directories resolved, its last
-  // component as written. This, not what `p` resolves to, decides which read
-  // deny an allowRead entry is an exception to: an entry that is a symlink
-  // names the link, and re-allows nothing the link points at.
-  const nameLocationOf = (p: string): string => nameLocation(p, canonicalForm)
+  const writeCarveOut = (p: string): CarveOut => {
+    const source = canonicalForm(p)
+    return {
+      path: p,
+      dest: nameLocation(p, canonicalForm),
+      source: canonicalFormUnresolved.has(p) ? undefined : source,
+    }
+  }
   // Whether a canonical path lies inside the write allowlist, and so
   // whether it is stubbed and pinned at all: a path outside it is left
   // read-only by the initial --ro-bind / /. allowedWritePaths entries are
@@ -2112,23 +2321,52 @@ async function generateFilesystemArgs(
     )
   const isAllowedWriteRoot = (candidatePath: string): boolean =>
     allowedWritePaths.includes(candidatePath)
+  const canReplace = linkJudge(writeConfig)
+  // Where an allowRead path leads, `{}` where that cannot be told, or the link
+  // it is not followed through.
+  const placeOf = (p: string): { real?: string; planted?: string } => {
+    try {
+      const way = retryingTransient(() => wayOfAllowed(p, canReplace))
+      if (way.planted !== undefined) return way
+      return way.notThere === undefined ? { real: way.real || '/' } : {}
+    } catch {
+      return {}
+    }
+  }
   // Resolves symlinks, so computed on first use, which is after the
-  // mandatory-deny scan.
-  let readAllowPathsMemo: string[] | undefined
-  const readAllowPaths = (): string[] =>
-    (readAllowPathsMemo ??= (readConfig?.allowWithinDeny || []).map(p =>
-      normalizePathForSandbox(p, { literal: true }),
-    ))
-  let ownReadAllowPathsMemo: string[] | undefined
-  const ownReadAllowPaths = (): string[] =>
-    (ownReadAllowPathsMemo ??= (readConfig?.ownAllowWithinDeny ?? []).map(p =>
-      normalizePathForSandbox(p, { literal: true }),
-    ))
+  // mandatory-deny scan. An entry that is not followed is left out whole. What
+  // is mounted is what `placeOf` found: canonicalForm would look the path up
+  // once more.
+  let allowedReadsMemo: CarveOut[] | undefined
+  const allowedReads = (): CarveOut[] => {
+    if (allowedReadsMemo !== undefined) return allowedReadsMemo
+    const ownReads = new Set(readConfig?.ownAllowWithinDeny)
+    const holders = new Map<string, ReturnType<typeof placeOf>>()
+    allowedReadsMemo = []
+    for (const entry of readConfig?.allowWithinDeny ?? []) {
+      const p = path.resolve(normalizePathForSandbox(entry, { literal: true }))
+      const parent = path.dirname(p)
+      const holder = holders.get(parent) ?? placeOf(parent)
+      holders.set(parent, holder)
+      const dest = path.join(holder.real ?? parent, path.basename(p))
+      const { planted, real: source } =
+        holder.real === undefined ? holder : placeOf(dest)
+      if (planted === undefined) {
+        const isOwn = ownReads.has(entry)
+        allowedReadsMemo.push({ path: p, dest, source, isOwn })
+      } else {
+        warnOfPlantableLink(p, planted)
+      }
+    }
+    return allowedReadsMemo
+  }
   // The denyOnly entries that are credential denies, as they are spelled
   // there, and what may be an exception to a read deny of either kind.
-  const credentialDenies = new Set(readConfig?.credentialDenyOnly)
-  const readExceptionsTo = (isCredential: boolean): string[] =>
-    isCredential ? ownReadAllowPaths() : readAllowPaths()
+  const credentialDenies = new Set(
+    readConfig ? readConfig.credentialDenyOnly : degradeToDenyPaths,
+  )
+  const readExceptionsTo = (isCredential: boolean): CarveOut[] =>
+    allowedReads().filter(allowed => allowed.isOwn || !isCredential)
   // What the read section mounts for one denyRead entry: a tmpfs (directory)
   // or a /dev/null mask (anything else) on the entry itself; nothing when it
   // is not there; and, when it cannot be inspected, a tmpfs on the deepest
@@ -2216,13 +2454,13 @@ async function generateFilesystemArgs(
   // file ownership and permissions, which can look wrong inside the sandbox
   // ("Bad owner or permissions" under OrbStack). Throws if '/' cannot be
   // listed, a transient failure having been retried once. Computed on first
-  // use, like readAllowPaths.
+  // use, like allowedReads.
   let readDenyEntriesMemo: string[] | undefined
   const readDenyEntries = (): string[] => {
     if (readDenyEntriesMemo !== undefined) return readDenyEntriesMemo
-    if (!readConfig) return []
     const entries: string[] = []
-    for (const p of readConfig.denyOnly || []) {
+    const denied = readConfig ? readConfig.denyOnly : degradeToDenyPaths
+    for (const p of denied || []) {
       if (normalizePathForSandbox(p, { literal: true }) !== '/') {
         entries.push(p)
         continue
@@ -2236,8 +2474,8 @@ async function generateFilesystemArgs(
       for (const child of children) {
         if (KERNEL_TOP_LEVEL_DIRS.includes(`/${child}`)) continue
         const childLocation = canonicalForm('/' + child)
-        const covered = readExceptionsTo(isCredential).some(allowPath =>
-          isAtOrUnder(childLocation, nameLocationOf(allowPath)),
+        const covered = readExceptionsTo(isCredential).some(allowed =>
+          isAtOrUnder(childLocation, allowed.dest),
         )
         if (covered) {
           logForDebugging(
@@ -2249,7 +2487,7 @@ async function generateFilesystemArgs(
         if (isCredential) credentialDenies.add('/' + child)
       }
     }
-    if (fs.existsSync('/etc/ssh/ssh_config.d')) {
+    if (readConfig && fs.existsSync('/etc/ssh/ssh_config.d')) {
       entries.push('/etc/ssh/ssh_config.d')
     }
     readDenyEntriesMemo = entries
@@ -2298,7 +2536,7 @@ async function generateFilesystemArgs(
             mount !== undefined &&
             !mount.isDirectory &&
             readExceptionsTo(isCredential).some(
-              allowPath => nameLocationOf(allowPath) === mount.landing,
+              allowed => allowed.dest === mount.landing,
             ),
         }
       }))
@@ -2781,6 +3019,7 @@ async function generateFilesystemArgs(
         // like a mount point may be the caller's own, or that of another
         // process's sandbox still running, whose deny goes with it.
         bwrapMountPoints.add(dest)
+        if (kind === MountPointKind.File) absentFileDests.add(dest)
         registerExitCleanupHandler()
       }
       return { dest, kind }
@@ -2931,7 +3170,13 @@ async function generateFilesystemArgs(
             )
           }
         }
-        denyWriteArgs.push('--ro-bind', normalizedPath, normalizedPath)
+        denyWriteArgs.push(
+          '--ro-bind',
+          // Our own mount point stands for a path that is absent, and may be
+          // gone by the time bubblewrap would bind it.
+          isOurSocket(normalizedPath) ? '/dev/null' : normalizedPath,
+          normalizedPath,
+        )
         denyWriteRawDests.set(normalizedPath, rawPath)
       } else {
         logForDebugging(
@@ -3057,10 +3302,8 @@ async function generateFilesystemArgs(
       mount !== undefined && isCredential ? [mount.landing] : [],
   )
   const leftOut = new Set<string>()
-  const outsideCredentials = (p: string): boolean => {
-    const landing = credentialLandings.find(at =>
-      isAtOrUnder(nameLocationOf(p), at),
-    )
+  const outsideCredentials = ({ path: p, dest }: CarveOut): boolean => {
+    const landing = credentialLandings.find(at => isAtOrUnder(dest, at))
     if (landing !== undefined && !leftOut.has(p)) {
       leftOut.add(p)
       logForDebugging(
@@ -3070,10 +3313,12 @@ async function generateFilesystemArgs(
     }
     return landing === undefined
   }
-  const restorableReadPaths = readAllowPaths().filter(
-    p => ownReadAllowPaths().includes(p) || outsideCredentials(p),
+  const restorableReads = allowedReads().filter(
+    allowed => allowed.isOwn || outsideCredentials(allowed),
   )
-  const restorableWritePaths = allowedWritePaths.filter(outsideCredentials)
+  const restorableWrites = allowedWritePaths
+    .map(writeCarveOut)
+    .filter(outsideCredentials)
 
   for (const { normalizedPath, mount, liftedFile } of readDenyPlan()) {
     if (mount === undefined) {
@@ -3117,12 +3362,10 @@ async function generateFilesystemArgs(
       const restoresNothing = isStandIn || unlistable
       const restored = pushReadDenyDirMounts(args, {
         landing,
-        allowedWritePaths: restoresNothing ? [] : restorableWritePaths,
-        readAllowPaths: restoresNothing ? [] : restorableReadPaths,
-        resolve: canonicalLocationOf,
+        allowedWrites: restoresNothing ? [] : restorableWrites,
+        allowedReads: restoresNothing ? [] : restorableReads,
         readDenialAround: restoreTarget =>
           readDenialAround(restoreTarget, landing),
-        nameLocation: nameLocationOf,
       })
       readDenyTmpfsUnits.push({ landing, ...restored })
     } else {
@@ -3281,6 +3524,7 @@ async function generateFilesystemArgs(
       continue
     }
     args.push(denyWriteArgs[i]!, denyWriteArgs[i + 1]!, dest)
+    if (absentFileDests.has(dest)) filePlaceholders.push(dest)
     if (i >= mandatoryDenyArgsStart) mandatoryDenyArgs += 3
     emittedDenyWriteDests.push(dest)
     // The tmpfs / mask re-application passes below ask "does this bind sit
@@ -3358,7 +3602,7 @@ async function generateFilesystemArgs(
     args.push('--ro-bind', emptySource, emptySource)
   }
 
-  return { args, mandatoryDenyArgs }
+  return { args, mandatoryDenyArgs, filePlaceholders }
 }
 
 /**
@@ -3425,6 +3669,7 @@ export async function wrapCommandWithSandboxLinux(
     setEnvVars,
     maskedFileBinds,
     maskedFileStoreDir,
+    degradeToDenyPaths,
     enableWeakerNestedSandbox,
     allowNestedUserNamespaces,
     allowAllUnixSockets,
@@ -3452,7 +3697,8 @@ export async function wrapCommandWithSandboxLinux(
   // Write: allowOnly pattern - undefined means no restrictions, any config means restrictions
   const hasReadRestrictions =
     (readConfig && readConfig.denyOnly.length > 0) ||
-    (maskedFileBinds !== undefined && maskedFileBinds.length > 0)
+    (maskedFileBinds !== undefined && maskedFileBinds.length > 0) ||
+    (degradeToDenyPaths !== undefined && degradeToDenyPaths.length > 0)
   const hasWriteRestrictions = writeConfig !== undefined
   const hasEnvRestrictions =
     (unsetEnvVars !== undefined && unsetEnvVars.length > 0) ||
@@ -3469,6 +3715,8 @@ export async function wrapCommandWithSandboxLinux(
   ) {
     return command
   }
+
+  const dropCommandWrites = noteCommandWrites(writeConfig)
 
   // Mark this sandbox invocation as active. cleanupBwrapMountPoints() will
   // defer file deletion until this (and every other concurrent) invocation
@@ -3488,28 +3736,28 @@ export async function wrapCommandWithSandboxLinux(
   )
 
   const bwrapArgs: string[] = ['--new-session', '--die-with-parent']
-  let applySeccompPrefix: string | undefined
+  let applySeccomp: SeccompHelper | undefined
 
   try {
     // ========== SECCOMP FILTER (Unix Socket Blocking) ==========
     // apply-seccomp wraps the workload and applies the baked-in BPF filter
     // that blocks socket(AF_UNIX, ...). Skipped when allowAllUnixSockets is true.
     if (!allowAllUnixSockets) {
-      applySeccompPrefix = resolveApplySeccompPrefix(
+      applySeccomp = resolveApplySeccomp(
         seccompConfig?.applyPath,
         seccompConfig?.argv0,
+        allowNestedUserNamespaces === true,
       )
 
-      if (!applySeccompPrefix) {
+      if (!applySeccomp) {
+        const refusal = applySeccompRefusal(seccompConfig?.applyPath)
+        if (refusal !== null) throw new Error(refusal)
         logForDebugging(
           '[Sandbox Linux] apply-seccomp binary not available - unix socket blocking disabled. ' +
             'Install @sky-ai-eng/sandbox-runtime globally for full protection.',
           { level: 'warn' },
         )
       } else {
-        applySeccompPrefix =
-          helperEnvironmentPrefix(allowNestedUserNamespaces === true) +
-          applySeccompPrefix
         logForDebugging(
           '[Sandbox Linux] Applying seccomp filter for Unix socket blocking',
         )
@@ -3523,7 +3771,7 @@ export async function wrapCommandWithSandboxLinux(
     // ========== VIOLATION OBSERVATION (best-effort) ==========
     // Only meaningful when apply-seccomp will run — it is the binary that
     // installs the USER_NOTIF filter and ships the listener fd.
-    if (observeSocketPath && applySeccompPrefix) {
+    if (observeSocketPath && applySeccomp) {
       if (fs.existsSync(observeSocketPath)) {
         bwrapArgs.push('--bind', observeSocketPath, observeSocketPath)
         bwrapArgs.push('--setenv', 'SRT_OBSERVE_SOCK', observeSocketPath)
@@ -3627,11 +3875,13 @@ export async function wrapCommandWithSandboxLinux(
         // JVMs ignore the proxy env vars above; the agent jar translates
         // them into system properties + an Authenticator at JVM start
         // (see java-proxy-agent.ts). Composed against the inherited value
-        // so a caller's own JAVA_TOOL_OPTIONS survives.
+        // so a caller's own JAVA_TOOL_OPTIONS survives: the masked one when
+        // it is masked, since this --setenv replaces the one above.
         const javaToolOptions = buildJavaToolOptions({
           agentJarPath: javaAgentJarPath,
           unsetEnvVars,
-          inherited: process.env.JAVA_TOOL_OPTIONS,
+          inherited:
+            setEnvVars?.JAVA_TOOL_OPTIONS ?? process.env.JAVA_TOOL_OPTIONS,
         })
         if (javaToolOptions !== undefined) {
           bwrapArgs.push('--setenv', 'JAVA_TOOL_OPTIONS', javaToolOptions)
@@ -3658,16 +3908,25 @@ export async function wrapCommandWithSandboxLinux(
     }
 
     // ========== FILESYSTEM RESTRICTIONS ==========
-    const { args: fsArgs, mandatoryDenyArgs } = await generateFilesystemArgs(
+    const {
+      args: fsArgs,
+      mandatoryDenyArgs,
+      filePlaceholders,
+    } = await generateFilesystemArgs(
       readConfig,
       writeConfig,
       maskedFileBinds,
       maskedFileStoreDir,
+      degradeToDenyPaths,
       mandatoryDenySearchDepth,
       allowGitConfig,
       allowGitmodules,
       allowIdeDirectories,
       abortSignal,
+    )
+    makeSocketMountPoints(
+      filePlaceholders,
+      bwrapPath ?? findHostProgram(BWRAP.name),
     )
     const mountsStart = bwrapArgs.length
     bwrapArgs.push(...fsArgs)
@@ -3705,7 +3964,7 @@ export async function wrapCommandWithSandboxLinux(
       ...capabilityArgs({
         euid,
         hasSetfcap,
-        usesSeccompHelper: applySeccompPrefix !== undefined,
+        usesSeccompHelper: applySeccomp !== undefined,
       }),
     )
     if (!enableWeakerNestedSandbox) {
@@ -3721,20 +3980,17 @@ export async function wrapCommandWithSandboxLinux(
 
     // The caller's environment decides nothing about the command's namespaces:
     // the variable is cleared after every other environment operation, which
-    // bubblewrap applies in argument order, and helperEnvironmentPrefix sets it.
+    // bubblewrap applies in argument order, and set again for the helper alone.
     bwrapArgs.push('--unsetenv', NESTED_USERNS_ENV)
 
     // With no helper to refuse user namespaces, bubblewrap is asked to. Never
     // beside the helper, which makes one of its own, and not under
     // enableWeakerNestedSandbox: bubblewrap does it by writing a sysctl, and
     // dies on the read-only /proc/sys of an unprivileged container.
-    if (
-      applySeccompPrefix === undefined &&
-      allowNestedUserNamespaces !== true
-    ) {
+    if (applySeccomp === undefined && allowNestedUserNamespaces !== true) {
       const bwrap = enableWeakerNestedSandbox
         ? null
-        : (bwrapPath ?? whichSync('bwrap'))
+        : (bwrapPath ?? findHostProgram(BWRAP.name))
       if (bwrap !== null && bwrapCanDisableUserns(bwrap)) {
         bwrapArgs.push('--disable-userns')
       } else if (!noUsernsLimitLogged) {
@@ -3762,30 +4018,51 @@ export async function wrapCommandWithSandboxLinux(
     if (!shell) {
       throw new Error(`Shell '${shellName}' not found in PATH`)
     }
-    bwrapArgs.push('--', shell, '-c')
+    const userCommand = [shell, '-c', command]
+    const hasRelays =
+      needsNetworkRestriction && httpSocketPath && socksSocketPath
 
-    // With network restrictions, route the command through buildSandboxCommand
-    // so socat starts before seccomp is applied. Otherwise invoke apply-seccomp
-    // directly if we have a binary.
-    if (needsNetworkRestriction && httpSocketPath && socksSocketPath) {
-      const sandboxCommand = buildSandboxCommand(
-        httpSocketPath,
-        socksSocketPath,
-        command,
-        applySeccompPrefix,
-        shell,
-        socatPath,
+    // THREAT: what runs before the seccomp helper can open any Unix socket of
+    // the host. The user's shell reads start-up files, which a command may
+    // have written ($BASH_ENV, .zshenv), so it starts behind the helper.
+    if (hasRelays) {
+      const relayShell = plainShells().find(([program]) =>
+        mountsShow(fsArgs, program!),
       )
-      bwrapArgs.push(sandboxCommand)
-    } else if (applySeccompPrefix) {
-      const applySeccompCmd = applySeccompPrefix + quote([shell, '-c', command])
-      bwrapArgs.push(applySeccompCmd)
+      if (relayShell === undefined) {
+        const shells = plainShells().map(([program]) => program)
+        throw new Error(
+          `The sandbox's network is started by a shell, and the ` +
+            `configuration denies reading ${shells.join(' and ')}: add one ` +
+            `to filesystem.allowRead`,
+        )
+      }
+      const helper = applySeccomp
+        ? Object.entries(applySeccomp.env)
+            .map(([name, value]) => `${name}=${quote([value])} `)
+            .join('') + `${quote([applySeccomp.path])} `
+        : ''
+      bwrapArgs.push(
+        '--',
+        ...relayShell,
+        buildSandboxScript(
+          httpSocketPath,
+          socksSocketPath,
+          helper + quote(userCommand),
+          socatPath ?? hostProgram(SOCAT),
+        ),
+      )
+    } else if (applySeccomp) {
+      for (const [name, value] of Object.entries(applySeccomp.env)) {
+        bwrapArgs.push('--setenv', name, value)
+      }
+      bwrapArgs.push('--', applySeccomp.path, ...userCommand)
     } else {
-      bwrapArgs.push(command)
+      bwrapArgs.push('--', ...userCommand)
     }
 
     const wrappedCommand = renderBwrapInvocation(
-      bwrapPath ?? 'bwrap',
+      bwrapPath ?? hostProgram(BWRAP),
       bwrapArgs,
       mounts,
     )
@@ -3795,7 +4072,7 @@ export async function wrapCommandWithSandboxLinux(
     if (hasReadRestrictions || hasWriteRestrictions)
       restrictions.push('filesystem')
     if (hasEnvRestrictions) restrictions.push('env')
-    if (applySeccompPrefix) restrictions.push('seccomp(unix-block)')
+    if (applySeccomp) restrictions.push('seccomp(unix-block)')
 
     logForDebugging(
       `[Sandbox Linux] Wrapped command with bwrap (${restrictions.join(', ')} restrictions)`,
@@ -3806,6 +4083,8 @@ export async function wrapCommandWithSandboxLinux(
     if (forcedCleanups !== countedAfter) activeSandboxCount++
     return wrappedCommand
   } catch (error) {
+    // It wrapped nothing, so no command can have written there by it.
+    dropCommandWrites()
     // Undo the activeSandboxCount increment — the caller won't call
     // cleanupBwrapMountPoints() for a wrap that threw. A command that ended
     // meanwhile deferred its removal to this wrap, so it runs here. After a

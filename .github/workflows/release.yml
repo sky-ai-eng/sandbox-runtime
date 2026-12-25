@@ -558,7 +558,7 @@ jobs:
           no-cache: true
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: '21'
       - run: npm run build:java-agent
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -874,6 +874,9 @@ jobs:
           if (-not (Test-Path $exe)) { throw "$exe not found" }
           & $exe --version
           if ($LASTEXITCODE -ne 0) { throw "srt-win.exe --version exited $LASTEXITCODE" }
+          # This runner has the VC++ Redistributable, so the run above cannot
+          # tell that the program needs it.
+          if (Select-String -Path $exe -Pattern 'VCRUNTIME' -Quiet) { throw "$exe needs the VC++ Redistributable" }
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: srt-win-${{ matrix.arch }}

@@ -31,7 +31,7 @@ inherited file descriptors.
 | `--parent-proxy <url>`                    | Send every allowed request through this `http://` or `https://` proxy, and none directly. See [Behind another proxy](#behind-another-proxy).                                                                                                                                                                                                                                                   |
 | `--parent-proxy-token-file <path>`        | A regular file holding a bearer token for the parent proxy, which must then be `https://` or on loopback.                                                                                                                                                                                                                                                                                      |
 | `--debug`                                 | Log to stderr.                                                                                                                                                                                                                                                                                                                                                                                 |
-| `--version`                               | Print `srt-proxy <version>` (the package version, such as `1.2.3`) on stdout and exit 0. Given anywhere on the command line, it is all that happens: no other flag is read, no descriptor is opened, and nothing is bound. `srt proxy --version` is answered by `srt` itself, with the version alone.                                                                                          |
+| `--version`                               | Print `srt-proxy <version>` (the package version, such as `1.2.3`) on stdout and exit 0. Given anywhere on the command line, it is all that happens: no other flag is read, no descriptor is opened, and nothing is bound.                                                                                                                                                                     |
 
 A typical host:
 
@@ -104,6 +104,12 @@ that proxy, with the decider's header edits and credential applied.
   file fails.
 - **It needs `--ca-fd`**, and on Bun, 1.4.4 or later. Without either, the proxy
   exits with code 2. For a compiled executable, that is the Bun that built it.
+- **On macOS with an `http:` parent, use Bun 1.5.0 or later, or Node.** When the
+  host or the parent refuses an upload, and the connection closes before all of
+  it was read, an older Bun can lose the answer. The client then gets a `502`
+  with `parent_unavailable` and `(EPIPE)` or `(ECONNRESET)`, not the real
+  status, such as `413`. If the upload was not the first request on its
+  connection, the connection can also close with no answer.
 
 ## Decider protocol, version 1
 
@@ -149,7 +155,8 @@ requests to:
 
 List entries are lower-case DNS names, `*.` wildcards of two labels or more, or
 IP literals, each with an optional `:port`. A CONNECT to a host outside the
-lists, or on the denied list, is refused with 403 without asking the decider.
+lists, or on the denied list, is refused with 403 without asking the decider. A
+denied entry no host can match (`xn--a.example.com`) fails the start.
 The hello carries nothing else.
 
 ### Requests and verdicts

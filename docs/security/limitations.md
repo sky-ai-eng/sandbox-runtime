@@ -20,6 +20,10 @@ Overly broad filesystem write permissions can enable privilege escalation. Allow
 - System configuration directories.
 - User shell configuration files (`.bashrc`, `.zshrc`).
 
+`srt` itself starts no `bwrap` or `socat` that a command it wrapped could have written: it takes the next one on `PATH`, or fails. This does not hold for a command that ran with `filesystem.disabled`, which may write anything you can. Nor does it hold for a command of another `srt` process that had other write paths, since `srt` knows only those of its own process. System program folders such as `/usr/bin` are always trusted. If commands may write those, or `PATH` holds a folder that only some configurations make writable, set `bwrapPath` and `socatPath`.
+
+`srt` keeps its own commands from replacing the sockets of its proxies in the temp folder, but not the commands of another `srt` process that may write there.
+
 ## Where the package is installed
 
 Install the package outside every allowed write path, using a global prefix outside them or `npx` run from outside the project. A copy in `<project>/node_modules/` with the project writable can be rewritten by a sandboxed command, and the next `srt` there runs the result unsandboxed.
@@ -52,6 +56,10 @@ A name listed in `network.allowMachRegister` lets the command stand in for the p
 - A command that takes the name first keeps it from the program outside. A command that may register `org.chromium.Chromium.MachPortRendezvousServer.*` can take the names of browsers that have not started yet, and a Chromium outside the sandbox then ends at startup (measured on macOS 27.0). The names stay taken until the processes that hold them exit, including any the command leaves running in the background.
 
 List the narrowest prefix that works, and no name whose callers send it secrets. Names under `com.apple.` and `org.h5l.` cannot be listed. A name of macOS's own that has neither prefix can be, such as `mul-xpc (Apple)_OpenStep`, a spelling service.
+
+## `allowSysctlRead` (macOS)
+
+A sysctl listed in `allowSysctlRead` can describe the whole machine, not only the command.
 
 ## Other processes (macOS)
 

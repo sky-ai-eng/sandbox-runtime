@@ -88,8 +88,9 @@ export interface FsWriteRestrictionConfig {
  *   with the bind sources regardless of allowWrite.
  * - `degradeToDenyPaths`: the subset of `denyReadPaths` that the library
  *   resolved itself — a masked file whose extract pattern matched nothing
- *   under `onExtractNoMatch: "deny"`. Each names one file that was opened,
- *   so backends must apply it literally rather than as a pattern.
+ *   under `onExtractNoMatch: "deny"`, or the private key of the caller's
+ *   TLS-termination CA. Each names one file that was opened, so backends
+ *   must apply it literally rather than as a pattern.
  */
 export interface CredentialRestrictionConfig {
   denyReadPaths: string[]
@@ -140,7 +141,8 @@ export type NetworkHostPattern = {
 
 /**
  * Asked about a host that no configured rule and no per-command allow list
- * decided (never asked under `network.strictAllowlist`). Only `true` allows.
+ * decided (never asked under `network.strictAllowlist`). `host` is in the
+ * canonical form that is dialed (`127.0.0.1` for `127.1`). Only `true` allows.
  * `{ allow: false, reason }` denies with that reason, which the violation
  * line reports, and which the sandboxed client reads as the status phrase of
  * the 403 that answers its CONNECT. `false` and every other answer, truthy

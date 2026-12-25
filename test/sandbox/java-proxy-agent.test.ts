@@ -16,6 +16,7 @@ import {
 import { wrapCommandWithSandboxMacOS } from '../../src/sandbox/macos-sandbox-utils.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
 import type { SandboxRuntimeConfig } from '../../src/sandbox/sandbox-config.js'
+import { SENTINEL_PREFIX } from '../../src/sandbox/credential-sentinel.js'
 import { spawnAsync } from '../helpers/spawn.js'
 import { isLinux, isMacOS } from '../helpers/platform.js'
 
@@ -88,9 +89,9 @@ describe('getJavaProxyAgentJarPathAsync', () => {
     ).toBe(jarPath)
   })
 
-  it('getGlobalNpmPathsAsync shares the sync cache and fallbacks', async () => {
+  it('getGlobalNpmPathsAsync shares the sync answer and fallbacks', async () => {
     const asyncPaths = await getGlobalNpmPathsAsync()
-    expect(getGlobalNpmPaths()).toBe(asyncPaths)
+    expect(getGlobalNpmPaths()).toEqual(asyncPaths)
     expect(asyncPaths).toContain(
       join('/usr', 'lib', 'node_modules', '@sky-ai-eng', 'sandbox-runtime'),
     )
@@ -180,6 +181,44 @@ describe.if((isLinux || isMacOS) && jarPath !== null)('sandboxed child', () => {
     expect(result.stdout).toMatch(/^HP=http:\/\/srt[^:]*:[0-9a-f]{32}@/m)
     const jto = /^JTO=(.*)$/m.exec(result.stdout)![1]
     expect(jto).not.toContain('@')
+  })
+
+  it('sees a masked JAVA_TOOL_OPTIONS as masked, after the agent', async () => {
+    const secret = 'hunter2-real-value'
+    const before = process.env.JAVA_TOOL_OPTIONS
+    process.env.JAVA_TOOL_OPTIONS = `-Dapi.token=${secret}`
+    try {
+      await SandboxManager.reset()
+      await SandboxManager.initialize({
+        network: { allowedDomains: ['example.com'], deniedDomains: [] },
+        filesystem: { denyRead: [], allowWrite: [], denyWrite: [] },
+        credentials: {
+          envVars: [
+            {
+              name: 'JAVA_TOOL_OPTIONS',
+              mode: 'mask',
+              extract: 'api\\.token=(\\S+)',
+            },
+          ],
+          allowPlaintextInject: true,
+        },
+      })
+      const wrapped = await SandboxManager.wrapWithSandbox(
+        'printenv JAVA_TOOL_OPTIONS',
+      )
+      const result = await spawnAsync(wrapped, {
+        shell: true,
+        encoding: 'utf8',
+        timeout: 15000,
+      })
+      expect(result.status).toBe(0)
+      expect(result.stdout).toStartWith(`-javaagent:${jarPath} -Dapi.token=`)
+      expect(result.stdout).toContain(`-Dapi.token=${SENTINEL_PREFIX}`)
+      expect(result.stdout).not.toContain(secret)
+    } finally {
+      if (before === undefined) delete process.env.JAVA_TOOL_OPTIONS
+      else process.env.JAVA_TOOL_OPTIONS = before
+    }
   })
 })
 

@@ -57,8 +57,18 @@ export function realPathOf(p: string): string {
  * nothing, or first the name that is not there, or that `real` lets nobody
  * look for (EACCES), with what the kernel said of it. Whatever else stops the
  * way is thrown. POSIX only.
+ *
+ * `onLink` is told of each link, before it is followed.
+ *
+ * `onTurn` is told of each place where the way turns: a link, before it is
+ * followed, what a `..` leaves, and the file that stops the way at a `/`, `.`
+ * or `..` after it.
  */
-export function wayTo(folded: string): {
+export function wayTo(
+  folded: string,
+  onTurn?: (at: string) => void,
+  onLink?: (link: string) => void,
+): {
   real: string
   rest: string[]
   notThere?: unknown
@@ -68,11 +78,13 @@ export function wayTo(folded: string): {
   const rest = folded.split('/')
   for (let name = rest.shift(); name !== undefined; name = rest.shift()) {
     if (name === '' || name === '.' || name === '..') {
+      if (name === '..') onTurn?.(real)
       // Only a directory that can be searched has them: ENOTDIR, EACCES.
       try {
         fs.lstatSync(`${real}/.`)
       } catch (notThere) {
         if ((notThere as NodeJS.ErrnoException).code !== 'EACCES') {
+          if (name !== '..') onTurn?.(real)
           throw notThere
         }
         return { real, rest: [name, ...rest], notThere }
@@ -95,6 +107,7 @@ export function wayTo(folded: string): {
       real = next
       continue
     }
+    onLink?.(next)
     if (++links > MAX_LINKS) {
       throw Object.assign(
         new Error(
@@ -102,6 +115,14 @@ export function wayTo(folded: string): {
         ),
         { code: 'ELOOP', syscall: 'realpath', path: folded },
       )
+    }
+    onTurn?.(next)
+    // THREAT: macOS 15 drops a slash at the end if a link is before it. With
+    // `a` a link to `b/`, and `b` one to a file, it opens the file at `a`, and
+    // a deny on `a` that stopped at the slash would leave that file open.
+    // macOS 26 opens nothing there, and the deny then covers more than it has to.
+    if (process.platform === 'darwin' && rest.every(left => left === '')) {
+      rest.length = 0
     }
     const target = textOf(fs.readlinkSync, next)
     if (target.startsWith('/')) real = ''

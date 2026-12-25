@@ -17,6 +17,7 @@ import {
   wrapCommandWithSandboxLinux,
   cleanupBwrapMountPoints,
 } from '../../src/sandbox/linux-sandbox-utils.js'
+import { forgetCommandWrites } from '../../src/sandbox/host-programs.js'
 import { getApplySeccompBinaryPath } from '../../src/sandbox/generate-seccomp-filter.js'
 import { isLinux } from '../helpers/platform.js'
 import { bwrapCanNamespace } from '../helpers/bwrap-namespace.js'
@@ -64,6 +65,7 @@ describe.if(isLinux)('Linux sandbox — denyWrite ancestor pinning', () => {
   }
 
   beforeEach(() => {
+    forgetCommandWrites()
     BASE = realpathSync(mkdtempSync(join(tmpdir(), 'ancestor-pin-')))
     PROJECT = join(BASE, 'project')
     mkdirSync(PROJECT)
@@ -1131,26 +1133,24 @@ describe.if(isLinux)('Linux sandbox — denyWrite ancestor pinning', () => {
     'starts, and honours the carve-out, when a symlink and the directory holding its target are both read-denied',
     async () => {
       // The merged-/usr shape under a root deny: bin -> usr/bin, lib -> usr/lib,
-      // with the loader directory carved out through the lib link.
-      mkTree(PROJECT, {
+      // with the loader directory carved out through the lib link, which no
+      // command can replace.
+      const host = join(BASE, 'host')
+      mkTree(host, {
         usr: {
           bin: { tool: 'TOOL\n' },
           lib: { x86: { so: 'LIB\n' }, other: 'OTHER\n' },
           share: { doc: 'DOC\n' },
         },
       })
-      symlinkSync(join('usr', 'bin'), join(PROJECT, 'bin'))
-      symlinkSync(join('usr', 'lib'), join(PROJECT, 'lib'))
+      symlinkSync(join('usr', 'bin'), join(host, 'bin'))
+      symlinkSync(join('usr', 'lib'), join(host, 'lib'))
       const command = await wrap(
         {
-          denyRead: [
-            join(PROJECT, 'usr'),
-            join(PROJECT, 'bin'),
-            join(PROJECT, 'lib'),
-          ],
-          allowRead: [join(PROJECT, 'lib', 'x86')],
+          denyRead: [join(host, 'usr'), join(host, 'bin'), join(host, 'lib')],
+          allowRead: [join(host, 'lib', 'x86')],
         },
-        `cat ${PROJECT}/lib/x86/so; cat ${PROJECT}/lib/other 2>&1; cat ${PROJECT}/bin/tool 2>&1; cat ${PROJECT}/usr/share/doc 2>&1; echo DONE`,
+        `cat ${host}/lib/x86/so; cat ${host}/lib/other 2>&1; cat ${host}/bin/tool 2>&1; cat ${host}/usr/share/doc 2>&1; echo DONE`,
       )
       const result = run(command)
       expect(result.stdout).toContain('DONE')

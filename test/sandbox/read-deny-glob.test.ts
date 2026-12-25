@@ -1,4 +1,12 @@
-import { describe, it, expect, beforeAll, afterAll, spyOn } from 'bun:test'
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  beforeEach,
+  afterAll,
+  spyOn,
+} from 'bun:test'
 // The namespace the library binds, so a spy on it is seen by the code under
 // test (see linux-ancestor-pin-errno.test.ts).
 import * as fs from 'fs'
@@ -16,6 +24,7 @@ import {
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { forgetCommandWrites } from '../../src/sandbox/host-programs.js'
 import { expandReadDenyGlobLinux } from '../../src/sandbox/read-deny-glob.js'
 import { expandGlobPattern } from '../../src/sandbox/sandbox-utils.js'
 import { SandboxManager } from '../../src/sandbox/sandbox-manager.js'
@@ -869,6 +878,8 @@ describe.if(isLinux)(
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
       }
     }
+
+    beforeEach(forgetCommandWrites)
 
     beforeAll(() => {
       ROOT = realpathSync(mkdtempSync(join(tmpdir(), 'deny-glob-bwrap-')))

@@ -10,7 +10,10 @@ import {
   writeFileSync,
 } from 'node:fs'
 import type { IncomingHttpHeaders, RequestListener } from 'node:http'
-import { createServer as createHttpsServer } from 'node:https'
+import {
+  createServer as createHttpsServer,
+  request as httpsRequest,
+} from 'node:https'
 import {
   type AddressInfo,
   connect,
@@ -30,6 +33,7 @@ import {
 } from '../src/sandbox/mitm-ca.js'
 import { mintLeafCert } from '../src/sandbox/mitm-leaf.js'
 import { connectViaParentProxy } from '../src/sandbox/parent-proxy.js'
+import { ParentTunnelAgent } from '../src/sandbox/parent-tunnel.js'
 import { fakeDecider } from './helpers/fake-decider.js'
 
 // SRT_TEST_PROXY runs these against a build, such as "node dist/srt-proxy.mjs".
@@ -44,6 +48,12 @@ if (BUN_TOO_OLD)
   console.warn(
     `--parent-proxy tests are skipped: they need Bun 1.4.4 or later, and this is Bun ${Bun.version}`,
   )
+// On macOS an older Bun can lose what a socket has not read when a write on it
+// fails (docs/users/srt-proxy.md).
+const LOSES_UNREAD_INPUT =
+  !process.env.SRT_TEST_PROXY &&
+  process.platform === 'darwin' &&
+  Bun.semver.order(Bun.version, '1.5.0') < 0
 const ARGS = [...ENTRY, '--listen', '127.0.0.1:0', '--decider-fd', '3']
 // Never resolves, so a request that arrives went through the parent.
 const HOST = 'api.invalid'
@@ -115,6 +125,9 @@ async function setup({
   const connects: string[] = []
   const tunnels = new Set<Socket>()
   const accept = (client: Socket): void => {
+    // The kernel may hold back a short answer until the last is acknowledged,
+    // and closing the socket with an upload unread would then discard it.
+    client.setNoDelay()
     tunnels.add(client)
     client.on('error', () => {}).once('close', () => tunnels.delete(client))
     client.once('data', async (request: Buffer) => {
@@ -497,7 +510,7 @@ describe.skipIf(BUN_TOO_OLD || process.platform === 'win32')(
       expect(await reply).toEndWith('event\r\n')
     })
 
-    test.each(['https', 'http'])(
+    test.each(LOSES_UNREAD_INPUT ? ['https'] : ['https', 'http'])(
       'a refused upload is answered, though the %s parent then hangs up',
       async scheme => {
         const s = await setup({
@@ -567,6 +580,31 @@ describe.skipIf(BUN_TOO_OLD || process.platform === 'win32')(
         expect(reply).toStartWith('HTTP/1.1 413')
       },
     )
+
+    test('an answer of no stated length stays whole, though more of the upload goes out as it ends', async () => {
+      const s = await setup({
+        scheme: 'http',
+        serve: (_req, res) =>
+          res.socket!.end('HTTP/1.1 413 No\r\nConnection: close\r\n\r\nwhole'),
+      })
+      const { port } = s.parent.address() as AddressInfo
+      const agent = new ParentTunnelAgent(
+        { url: new URL(`http://localhost:${port}`) },
+        { ca: trusted.certPem },
+      )
+      cleanups.push(() => agent.destroy())
+      const req = httpsRequest({ agent, host: HOST, method: 'POST' })
+      const text = new Promise<string>((resolve, reject) => {
+        req.on('error', reject).on('response', res => {
+          req.write('more')
+          let answer = ''
+          res.on('data', (chunk: Buffer) => (answer += chunk.toString()))
+          res.on('error', reject).on('end', () => resolve(answer))
+        })
+      })
+      req.write('upload')
+      expect(await text).toBe('whole')
+    })
 
     test('large bodies arrive whole in both directions', async () => {
       const body = randomBytes(16 * MIB)

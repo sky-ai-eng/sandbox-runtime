@@ -1,8 +1,10 @@
 import { quote } from '../utils/shell-quote.js'
 import { spawn } from 'child_process'
+import * as fs from 'fs'
 import { homedir } from 'os'
 import * as path from 'path'
 import { logForDebugging } from '../utils/debug.js'
+import { realPathOf, wayTo } from '../utils/real-path.js'
 import { whichSync } from '../utils/which.js'
 import { buildJavaToolOptions } from './java-proxy-agent.js'
 import { pathWithProcessTools } from './macos-process-tools.js'
@@ -25,10 +27,12 @@ import {
   containsGlobChars,
   isAtOrUnder,
   isStrictlyUnder as isPathStrictlyUnder,
-  nameLocation,
-  pathSpellings,
+  macOSPathKey,
+  wayOfAllowed,
+  warnOfPlantableLink,
   getDangerousFiles,
   getDangerousDirectories,
+  ripgrepConfigDenyPaths,
   scanMandatoryDenyPathsSync,
   MACOS_DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   type MandatoryDenyScan,
@@ -41,6 +45,7 @@ import {
   GlobTokenKind,
   parseGlob,
 } from './glob-pattern.js'
+import { linkJudge, noteCommandWrites } from './host-programs.js'
 import { shouldIgnoreViolation } from './sandbox-violation-store.js'
 import { literalReadings, type PathListKind } from './path-entries.js'
 
@@ -51,6 +56,7 @@ import type {
 import {
   APPLE_MACH_NAME_PREFIXES,
   type IgnoreViolationsConfig,
+  PROCESS_ARGUMENTS_SYSCTL_PREFIX,
 } from './sandbox-config.js'
 
 export interface MacOSSandboxParams {
@@ -112,6 +118,7 @@ export interface MacOSSandboxParams {
   degradeToDenyPaths?: readonly string[]
   ignoreViolations?: IgnoreViolationsConfig | undefined
   allowPty?: boolean
+  allowSysctlRead?: string[]
   allowGitConfig?: boolean
   allowGitmodules?: boolean
   allowIdeDirectories?: boolean
@@ -137,6 +144,7 @@ export interface MacOSSandboxParams {
  * cannot be made a repository, or given an IDE's or Claude's directory, by a
  * command. What is protected below the working directory is what exists
  * there when the command is wrapped; see {@link foundMandatoryDenies}.
+ * ripgrep's config file is denied too, wherever it is.
  *
  * Each is a literal entry: the cwd is a name on disk that may contain `[`,
  * `*` or `?`.
@@ -156,6 +164,7 @@ export function macGetMandatoryDenyEntries(
     literal('.git/hooks'),
     // Git config - conditionally blocked based on allowGitConfig setting
     ...(allowGitConfig ? [] : [literal('.git/config')]),
+    ...ripgrepConfigDenyPaths().map(toLiteralPathEntry),
   ]
 }
 
@@ -174,15 +183,29 @@ export function macGetMandatoryDenyEntries(
  * `?`: only the `**\/<name>` tail is pattern. Compiled as one glob, a cwd
  * like `a[b/c]d` would turn into a character class and every one of these
  * denies would match nothing.
+ *
+ * `modules` is where the working directory's `.git/modules` leads.
  */
 export function macGetMandatoryDenyPatterns(
   allowGitConfig = false,
   allowGitmodules = false,
   allowIdeDirectories = false,
+  modules = path.join(
+    normalizePathForSandbox(process.cwd(), { literal: true }),
+    '.git/modules',
+  ),
 ): PathEntry[] {
   const cwd = normalizePathForSandbox(process.cwd(), { literal: true })
   const beneathCwd = (pattern: string): PathEntry =>
     anchoredGlobEntry(cwd, pattern)
+  // A pattern goes through no link. The working directory's `.git` can be one,
+  // or the `modules` in it: its submodules' repositories are where that leads.
+  const beneathEachModules = (pattern: string): PathEntry[] => [
+    beneathCwd(`**/.git/modules/${pattern}`),
+    ...(modules === path.join(cwd, '.git/modules')
+      ? []
+      : [anchoredGlobEntry(modules, pattern)]),
+  ]
   return [
     ...getDangerousFiles(allowGitmodules).map(name => beneathCwd(`**/${name}`)),
     ...getDangerousDirectories(allowIdeDirectories).map(name =>
@@ -196,13 +219,10 @@ export function macGetMandatoryDenyPatterns(
     // is taken for one's: the patterns also cover a ref, or a submodule, of
     // that name in there. The deny covers the directory itself too, so that
     // an absent or emptied one cannot be made a link to somewhere writable.
-    beneathCwd('**/.git/modules/*/**/hooks'),
+    ...beneathEachModules('*/**/hooks'),
     ...(allowGitConfig
       ? []
-      : [
-          beneathCwd('**/.git/config'),
-          beneathCwd('**/.git/modules/*/**/config'),
-        ]),
+      : [beneathCwd('**/.git/config'), ...beneathEachModules('*/**/config')]),
   ]
 }
 
@@ -428,37 +448,204 @@ interface ResolvedReadConfig {
   writeRoots: PathEntry[]
 }
 
+/** Where a path leads; see {@link follow}. */
+interface Way {
+  /** Its end, with no link on the way and the names that are not there yet. */
+  to: string
+  /**
+   * What the way depends on beside the directories above `to`: each link, and
+   * each directory a link's target enters and leaves again by `..`.
+   */
+  turns: string[]
+  /** The directory it stops at, where nobody can look for the next name. */
+  shut?: string
+}
+
 /**
- * A read entry under both spellings of its path: as written, and with the
- * links on the way resolved. A deny is resolved to its end. An allow is a
- * name, so its last component stays as written. Of a pattern, the directory
- * it starts from is what is resolved. The root is never a second spelling.
+ * Follows `p` as the kernel does. Throws where that cannot be done; what is
+ * known by then of the turns is in `turns`.
  */
-function inBothSpellings(kind: PathListKind, entry: PathEntry): PathEntry[] {
-  const resolved = (p: string): string => pathSpellings(p)[1] ?? p
+function follow(p: string, turns: string[]): Way {
+  return endOf(
+    wayTo(path.resolve(p), at => turns.push(at)),
+    turns,
+  )
+}
+
+/** Where a way ends that {@link wayTo} has walked, with the turns it took. */
+function endOf(
+  { real, rest, notThere }: ReturnType<typeof wayTo>,
+  turns: string[],
+): Way {
+  let to = real || '/'
+  try {
+    // In the letter case it has on disk.
+    to = realPathOf(to)
+  } catch {
+    // Some runtimes give no real path for a directory that cannot be read.
+  }
+  const shut =
+    (notThere as NodeJS.ErrnoException | undefined)?.code === 'EACCES'
+      ? to
+      : undefined
+  for (const name of rest) {
+    if (name === '..') turns.push(to)
+    to = path.join(to, name)
+  }
+  return { to, turns, shut }
+}
+
+/** `entry` with `base` in place of the directory it starts from. */
+function startingFrom(base: string, entry: PathEntry): PathEntry {
+  return entry.glob
+    ? {
+        glob: true,
+        path: path.join(base, entry.path.slice(entryBaseDir(entry).length)),
+        anchor: base,
+      }
+    : { glob: false, path: base }
+}
+
+/**
+ * A deny as entries that name what it leads to: the path itself, or of a
+ * pattern, the directory it starts from. `turns` gains what the way there
+ * depends on, for {@link generateTurnRules} to keep in place.
+ *
+ * THREAT: Seatbelt judges the path a file is really at, so a filter spelled
+ * through a link matches nothing: with the spelling alone, a command writes
+ * what `denyWrite: ["/tmp/x"]` names, /tmp being a link to /private/tmp, and
+ * plants a hook where the project's `.git` is a link.
+ *
+ * It is followed wherever it leads, without the boundary that
+ * {@link normalizePathForSandbox} sets: that one keeps an allow from being
+ * widened by a link, and a deny only takes access away. Two ends are left
+ * out, and only the link denied: the root, and what is among the devices,
+ * since a rule on a name blanked with a link to /dev/null would be one on
+ * /dev/null for every command.
+ */
+function followDeny(entry: PathEntry, turns: Set<string>): PathEntry[] {
   const base = entryBaseDir(entry)
-  const canonical =
-    kind === 'deny' || entry.glob
-      ? resolved(base)
-      : nameLocation(base, resolved)
-  // Nor among the devices: a rule on a name blanked with a link to /dev/null
-  // would be one on /dev/null for every command.
-  if (
-    canonical === base ||
-    canonical === '/' ||
-    isAtOrUnder(canonical, '/dev')
-  ) {
+  const passed: string[] = []
+  let way: Way
+  try {
+    way = follow(base, passed)
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException
+    // Nothing is reached through a cycle, or by the `..` of a file, for as
+    // long as the turns stay. And what macOS keeps from this process it keeps
+    // from the command as well.
+    if (code !== 'ELOOP' && code !== 'ENOTDIR' && code !== 'EPERM') {
+      throw new Error(
+        `Cannot deny access to ${base}: where it leads cannot be told (${(err as Error).message}).`,
+        { cause: err },
+      )
+    }
+    logForDebugging(
+      `[Sandbox macOS] ${base} cannot be followed (${code}): it is denied as spelled.`,
+      { level: 'warn' },
+    )
+    for (const turn of passed) turns.add(turn)
     return [entry]
   }
+  for (const turn of way.turns) turns.add(turn)
+  if (way.to === base) return [...shutDirectory(way, base), entry]
+
+  const isLeftOut = way.to === '/' || isAtOrUnder(way.to, '/dev')
+  if (way.to === '/') {
+    logForDebugging(
+      `[Sandbox macOS] ${base} leads to /: only the link is denied.`,
+      { level: 'warn' },
+    )
+  }
   return [
-    entry,
-    entry.glob
-      ? {
-          glob: true,
-          path: canonical + entry.path.slice(base.length),
-          anchor: canonical,
-        }
-      : { glob: false, path: canonical },
+    ...shutDirectory(way, base),
+    // Spelled as written it matches nothing with a link before its last name.
+    ...(isLeftOut || (!entry.glob && way.turns[0] === base) ? [entry] : []),
+    ...(isLeftOut ? [] : [startingFrom(way.to, entry)]),
+  ]
+}
+
+/**
+ * The directory `way` stops at, to be denied whole if it is this user's own.
+ *
+ * THREAT: a command takes away the mode of a directory, so that the next wrap
+ * cannot see the links in it, and gives it back in the next command. It can
+ * do that to no other user's.
+ */
+function shutDirectory({ shut }: Way, denied: string): PathEntry[] {
+  if (shut === undefined) return []
+  if (fs.lstatSync(shut).uid !== process.getuid?.()) return []
+  logForDebugging(
+    `[Sandbox macOS] ${shut} cannot be searched, so it is denied whole for ${denied}.`,
+    { level: 'warn' },
+  )
+  return [{ glob: false, path: shut }]
+}
+
+/**
+ * An allowRead entry under both spellings of its path: as written, and with
+ * the links on the way resolved. It is a name, so its last component stays as
+ * written. Of a pattern, the directory it starts from is what is resolved.
+ * As written alone, it opens nothing that a link on the way leads to: so
+ * where `canReplace` says that a command can have put that link there.
+ */
+function allowInBothSpellings(
+  entry: PathEntry,
+  canReplace: (link: string) => boolean,
+): PathEntry[] {
+  const base = entryBaseDir(entry)
+  const from = path.resolve(base)
+  let to: string
+  try {
+    const way = wayOfAllowed(entry.glob ? from : path.dirname(from), canReplace)
+    if (way.planted !== undefined) {
+      warnOfPlantableLink(entry.path, way.planted)
+      return [entry]
+    }
+    const end = endOf(way, [])
+    if (end.shut !== undefined) return [entry]
+    // `end` comes of a second look. It gives the letter case on disk, and must
+    // not lead through a link that was put there since.
+    const walked = path.join('/', way.real, ...way.rest)
+    to = macOSPathKey(end.to) === macOSPathKey(walked) ? end.to : walked
+  } catch {
+    return [entry]
+  }
+  if (!entry.glob) to = path.join(to, path.basename(from))
+  return to === base || to === '/' || isAtOrUnder(to, '/dev')
+    ? [entry]
+    : [entry, startingFrom(to, entry)]
+}
+
+/**
+ * Keeps in place what the ways to the denied paths depend on (see
+ * {@link Way}), and the directories above that. Last in the profile, so that
+ * no allow of a write root opens it again.
+ *
+ * THREAT: a command that may write where a link is can put a folder of its
+ * own there, and make the denied path anew. Or it removes the link, or takes
+ * away the mode of a directory above it: the next wrap then follows the path
+ * elsewhere, or not to its end, and leaves what the link led to open.
+ */
+function generateTurnRules(
+  turns: ReadonlySet<string>,
+  logTag: string,
+): string[] {
+  const literal = (p: string): string => `(literal ${escapePath(p)})`
+  const above = new Set([...turns].flatMap(getAncestorDirectories))
+  return [
+    ...renderRule(
+      'deny',
+      ['file-write-unlink', 'file-write-create'],
+      new Set([...turns].map(literal)),
+      logTag,
+    ),
+    ...renderRule(
+      'deny',
+      ['file-write-unlink', 'file-write-mode', 'file-write-acl'],
+      new Set([...above].map(literal)),
+      logTag,
+    ),
   ]
 }
 
@@ -471,32 +658,40 @@ function resolveReadConfig(
    * that was found, not a pattern to match.
    */
   libraryDenies: readonly PathEntry[],
+  turns: Set<string>,
+  writeConfig: FsWriteRestrictionConfig | undefined,
 ): ResolvedReadConfig {
   const credentialDenies = [
     ...callerEntries('deny', config.credentialDenyOnly, undefined),
     ...libraryDenies,
-  ].flatMap(entry => inBothSpellings('deny', entry))
+  ].flatMap(entry => followDeny(entry, turns))
+  const canReplace = linkJudge(writeConfig)
+  const own = config.ownAllowWithinDeny ?? []
+  const ownAllows = own
+    .map(toLiteralPathEntry)
+    .flatMap(entry => allowInBothSpellings(entry, canReplace))
   return {
     denies: [
       ...callerEntries(
         'deny',
         config.denyOnly.filter(p => !config.credentialDenyOnly?.includes(p)),
         config.literalDenyOnly,
-      ).flatMap(entry => inBothSpellings('deny', entry)),
+      ).flatMap(entry => followDeny(entry, turns)),
       ...credentialDenies,
     ],
     credentialDenies: new Set(credentialDenies),
-    ownAllows: (config.ownAllowWithinDeny ?? [])
-      .map(toLiteralPathEntry)
-      .flatMap(entry => inBothSpellings('allow', entry)),
+    ownAllows,
     // Non-glob spellings arrive slash-free from normalizePathForSandbox —
     // the nested-deny re-emit matches by `path + '/'` prefix, which a
     // preserved trailing slash would defeat ('<dir>//').
-    allows: callerEntries(
-      'allow',
-      config.allowWithinDeny,
-      config.literalAllowWithinDeny,
-    ).flatMap(entry => inBothSpellings('allow', entry)),
+    allows: [
+      ...callerEntries(
+        'allow',
+        config.allowWithinDeny?.filter(p => !own.includes(p)),
+        config.literalAllowWithinDeny,
+      ).flatMap(entry => allowInBothSpellings(entry, canReplace)),
+      ...ownAllows,
+    ],
     writeRoots: [...writeRoots],
   }
 }
@@ -971,6 +1166,7 @@ function foundMandatoryDenies(
   allowGitConfig: boolean,
   allowGitmodules: boolean,
   allowIdeDirectories: boolean,
+  modulesOf: (gitDir: string) => string,
 ): FoundMandatoryDenies | undefined {
   const scan = scanMandatoryDenyPathsSync(
     {
@@ -979,6 +1175,7 @@ function foundMandatoryDenies(
       allowGitConfig,
       allowGitmodules,
       allowIdeDirectories,
+      modulesOf,
     },
     {
       maxDirectories: FOUND_SCAN_MAX_DIRECTORIES,
@@ -1051,7 +1248,7 @@ function canName(scan: MandatoryDenyScan): boolean {
 
 /** A scan's result as entries and {@link LiteralDenyGroup}s. */
 function groupFoundPaths(scan: MandatoryDenyScan): FoundMandatoryDenies {
-  // The names are on disk, with no link on the way from the cwd: they are
+  // The names are on disk, with no link on the way (see modulesOf): they are
   // taken as they are, and what a protected name links to is not followed.
   const entry = (literalPath: string): PathEntry => ({
     glob: false,
@@ -1138,17 +1335,26 @@ function foundFilterSize(denies: FoundMandatoryDenies): {
  * which matches every directory, so it cannot keep the ones that matter in
  * place ({@link globLevelFilters}); and which those are is what the scan did
  * not get to say. So every directory at the levels the scan reads is kept in
- * place, and every directory below a `.git/modules`: none can be moved to
+ * place, and every directory below a `.git/modules`, the working directory's
+ * own being where `cwdModules` says: none can be moved to
  * another write path, given a hook there, and moved back. They block unlink
  * only, which refuses the rename, the removal and the swap (`renamex_np`
  * with `RENAME_SWAP` asks for unlink on both names) of a directory that is
  * there; a directory can still be made.
  */
-function everyHolderLevelFilters(maxDepth: number): string[] {
+function everyHolderLevelFilters(
+  maxDepth: number,
+  cwdModules: string,
+): string[] {
   const cwd = normalizePathForSandbox(process.cwd(), { literal: true })
   const prefix = `^${escapeRegexLiteral(cwd === '/' ? '' : cwd)}`
   const modules = escapeRegexLiteral('.git/modules')
-  const filters = [directoryFilter(`${prefix}/(.*/)?${modules}/.*$`)]
+  const filters = [
+    directoryFilter(`${prefix}/(.*/)?${modules}/.*$`),
+    ...(cwdModules === path.join(cwd, '.git/modules')
+      ? []
+      : [directoryFilter(`^${escapeRegexLiteral(cwdModules)}/.*$`)]),
+  ]
   // No `{1,n}`: Seatbelt compiles one and then does not repeat by it (under
   // `(/[^/]+){1,2}$` a directory one level down was renamed). So one
   // optional group inside the other, per level.
@@ -1412,6 +1618,7 @@ function generateWriteRules(
   allowIdeDirectories: boolean,
   writeRoots: readonly PathEntry[],
   mandatoryDenySearchDepth: number,
+  turns: Set<string>,
 ): string[] {
   if (!config) {
     return [`(allow file-write*)`]
@@ -1429,21 +1636,46 @@ function generateWriteRules(
   // Combine user-specified and mandatory denies. The caller's spellings are
   // patterns when they read as patterns; the mandatory entries carry their
   // own literal/glob split. Below the working directory the mandatory ones
-  // are what exists there now, or patterns when that is too much to name.
+  // are what exists there now, or patterns when that is too much to name;
+  // no link is followed there, while one in the working directory itself is,
+  // and one on the way to a repository's `modules`.
+  const besideModules: PathEntry[] = []
+  const modulesOf = (gitDir: string): string => {
+    const modules = path.join(gitDir, 'modules')
+    const denied = followDeny({ glob: false, path: modules }, turns)
+    // What stands before the last is the link itself, and a directory on the
+    // way that could not be searched.
+    besideModules.push(...denied.slice(0, -1))
+    return denied.at(-1)?.path ?? modules
+  }
   const found = foundMandatoryDenies(
     mandatoryDenySearchDepth,
     allowGitConfig,
     allowGitmodules,
     allowIdeDirectories,
+    modulesOf,
+  )
+  const cwdModules = modulesOf(
+    path.join(
+      normalizePathForSandbox(process.cwd(), { literal: true }),
+      '.git',
+    ),
   )
   const lifted = [allowGitConfig, allowGitmodules, allowIdeDirectories] as const
   const denyEntries = [
-    ...(config.denyWithinAllow || []).map(toPathEntry),
-    ...(config.literalDenyWithinAllow ?? []).map(toLiteralPathEntry),
-    ...macGetMandatoryDenyEntries(...lifted),
-    ...(found ? found.entries : macGetMandatoryDenyPatterns(...lifted)),
+    ...[
+      ...callerEntries(
+        'deny',
+        config.denyWithinAllow,
+        config.literalDenyWithinAllow,
+      ),
+      ...macGetMandatoryDenyEntries(...lifted),
+    ].flatMap(entry => followDeny(entry, turns)),
+    ...besideModules,
+    ...(found
+      ? found.entries
+      : macGetMandatoryDenyPatterns(...lifted, cwdModules)),
   ]
-  denyEntries.push(...alsoReadAs(config.denyWithinAllow, 'deny'))
 
   const { groups, rest: ungrouped } = groupLiteralDenyPaths(denyEntries)
   if (found) groups.push(...found.groups)
@@ -1489,7 +1721,7 @@ function generateWriteRules(
       ...renderRule(
         'deny',
         ['file-write-unlink'],
-        new Set(everyHolderLevelFilters(mandatoryDenySearchDepth)),
+        new Set(everyHolderLevelFilters(mandatoryDenySearchDepth, cwdModules)),
         logTag,
       ),
     )
@@ -1566,6 +1798,7 @@ function generateSandboxProfile({
   allowMachLookup,
   allowMachRegister,
   allowPty,
+  allowSysctlRead,
   allowGitConfig = false,
   allowGitmodules = false,
   allowIdeDirectories = false,
@@ -1588,6 +1821,7 @@ function generateSandboxProfile({
   allowMachLookup?: string[]
   allowMachRegister?: string[]
   allowPty?: boolean
+  allowSysctlRead?: string[]
   allowGitConfig?: boolean
   allowGitmodules?: boolean
   allowIdeDirectories?: boolean
@@ -1732,7 +1966,8 @@ function generateSandboxProfile({
     '  (sysctl-name "hw.memsize")',
     '  (sysctl-name "hw.ncpu")',
     '  (sysctl-name "hw.nperflevels")',
-    // Qt 6.2 to 6.8 ends at startup on Apple Silicon when the read is refused.
+    // Whether the CPU has NEON. Qt 6.2 to 6.8 ends at startup on Apple Silicon
+    // when the read is refused, according to its source (qsimd.cpp).
     '  (sysctl-name "hw.optional.neon")',
     '  (sysctl-name "hw.packages")',
     '  (sysctl-name "hw.pagesize_compat")',
@@ -1778,6 +2013,20 @@ function generateSandboxProfile({
     '  (sysctl-name-prefix "machdep.cpu.")',
     '  (sysctl-name-prefix "net.routetable.")',
     ')',
+    ...(allowSysctlRead && allowSysctlRead.length > 0
+      ? [
+          '; User-specified sysctls, by exact name',
+          ...allowSysctlRead.map(
+            name => `(allow sysctl-read (sysctl-name ${escapePath(name)}))`,
+          ),
+          // THREAT: another process's arguments and environment can hold a
+          // secret, such as an exported API key. The process-info deny above
+          // is what refuses that read. This is a second layer, for names that
+          // the configuration schema refuses and initialize(), which does not
+          // run it, lets through.
+          `(deny sysctl-read (sysctl-name-prefix ${escapePath(PROCESS_ARGUMENTS_SYSCTL_PREFIX)}) (with message "${logTag}"))`,
+        ]
+      : []),
     '',
     '; V8 thread calculations',
     '(allow sysctl-write',
@@ -1934,6 +2183,7 @@ function generateSandboxProfile({
   profile.push('')
 
   const writeRoots = writeRootEntries(writeConfig)
+  const turns = new Set<string>()
   // Read rules
   // Pass write-allowed paths so that move-blocking deny rules in the read section
   // can be overridden for paths where file deletion should be permitted.
@@ -1943,6 +2193,8 @@ function generateSandboxProfile({
           readConfig ?? { denyOnly: [] },
           writeRoots,
           libraryDenyEntries,
+          turns,
+          writeConfig,
         )
       : undefined
   profile.push('; File read')
@@ -1960,6 +2212,7 @@ function generateSandboxProfile({
       allowIdeDirectories,
       writeRoots,
       mandatoryDenySearchDepth,
+      turns,
     ),
   )
 
@@ -1976,6 +2229,12 @@ function generateSandboxProfile({
       )
       profile.push(...unlinkRules)
     }
+  }
+  const turnRules = generateTurnRules(turns, logTag)
+  if (turnRules.length > 0) {
+    profile.push('')
+    profile.push('; Keep in place the links that denied paths go through')
+    profile.push(...turnRules)
   }
 
   // Pseudo-terminal (pty) support
@@ -2033,6 +2292,7 @@ export function wrapCommandWithSandboxMacOS(
     maskedFileBinds,
     degradeToDenyPaths,
     allowPty,
+    allowSysctlRead,
     allowGitConfig = false,
     allowGitmodules = false,
     allowIdeDirectories = false,
@@ -2108,6 +2368,7 @@ export function wrapCommandWithSandboxMacOS(
     allowMachLookup,
     allowMachRegister,
     allowPty,
+    allowSysctlRead,
     allowGitConfig,
     allowGitmodules,
     allowIdeDirectories,
@@ -2145,7 +2406,8 @@ export function wrapCommandWithSandboxMacOS(
   //
   // Both are composed with any inherited JAVA_TOOL_OPTIONS unless that var
   // is on the credential-deny list, in which case the inherited value is
-  // dropped so the deny holds.
+  // dropped so the deny holds. A masked one is composed as masked, since
+  // this assignment comes after setEnvArgs and replaces it.
   const loopbackReachable =
     needsNetworkRestriction &&
     (allowLocalBinding ||
@@ -2156,7 +2418,7 @@ export function wrapCommandWithSandboxMacOS(
     agentJarPath: javaAgentJarPath,
     flags: loopbackReachable ? ['-Djava.net.preferIPv4Stack=true'] : [],
     unsetEnvVars,
-    inherited: process.env.JAVA_TOOL_OPTIONS,
+    inherited: setEnvVars?.JAVA_TOOL_OPTIONS ?? process.env.JAVA_TOOL_OPTIONS,
   })
   if (javaToolOptions !== undefined) {
     proxyEnvArgs.push(`JAVA_TOOL_OPTIONS=${javaToolOptions}`)
@@ -2233,9 +2495,11 @@ export function wrapCommandWithSandboxMacOS(
   }
 
   // Use `env` command to set environment variables - each VAR=value is a separate
-  // argument that quote() escapes properly, avoiding shell quoting issues
+  // argument that quote() escapes properly, avoiding shell quoting issues.
+  // THREAT: env runs outside the sandbox. By its bare name it is whatever a
+  // command left on PATH as `env`, in a project's node_modules/.bin say.
   const wrappedCommand = quote([
-    'env',
+    '/usr/bin/env',
     ...unsetEnvArgs,
     ...setEnvArgs,
     ...proxyEnvArgs,
@@ -2264,6 +2528,8 @@ export function wrapCommandWithSandboxMacOS(
     }`,
   )
 
+  // Last: a wrap that throws has no command to write anything.
+  noteCommandWrites(writeConfig)
   return wrappedCommand
 }
 
