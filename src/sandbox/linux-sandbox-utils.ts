@@ -336,7 +336,8 @@ function findFirstNonExistentComponent(targetPath: string): string {
 
 /** What the placeholder for an absent deny path is mounted on. */
 enum MountPointKind {
-  /** A file made on the host for it, which /dev/null goes on. */
+  /** A file made on the host for it, which /dev/null goes on, or an empty
+   * file (see opensAsEmpty). */
   File = 'file',
   /** A directory made on the host for it, which an empty one goes on. */
   Directory = 'directory',
@@ -705,6 +706,96 @@ function ensureEmptyMountSourceDir(): string {
   // above reject the directory this call has just made.
   fs.chmodSync(emptyMountSourceDir, 0o700)
   return emptyMountSourceDir
+}
+
+// The source of the mount points that open as an empty file (see
+// opensAsEmpty): an empty file in a private directory of its own, made on
+// first use, reused, pinned, and removed as the empty directory above is.
+let emptyMountSourceFile: string | undefined
+
+/** Whether `file` is still the one made below, in a directory only this user
+ * can enter. */
+function isOurEmptySourceFile(file: string): boolean {
+  try {
+    const holder = fs.lstatSync(path.dirname(file))
+    const stat = fs.lstatSync(file)
+    return (
+      holder.isDirectory() &&
+      holder.uid === process.getuid?.() &&
+      (holder.mode & 0o077) === 0 &&
+      stat.isFile() &&
+      stat.size === 0
+    )
+  } catch {
+    return false
+  }
+}
+
+function ensureEmptyMountSourceFile(): string {
+  // THREAT: a sandboxed command that may write the temp directory could put a
+  // link to a read-denied file in its place, and the next command would read
+  // that file at the placeholder.
+  if (
+    emptyMountSourceFile !== undefined &&
+    isOurEmptySourceFile(emptyMountSourceFile)
+  ) {
+    return emptyMountSourceFile
+  }
+  const holder = fs.mkdtempSync(path.join(tmpdir(), 'claude-empty-file-'))
+  // The umask applies to both modes, as above.
+  fs.chmodSync(holder, 0o700)
+  const file = path.join(holder, 'empty')
+  fs.writeFileSync(file, '')
+  fs.chmodSync(file, 0o444)
+  emptyMountSourceFile = file
+  return file
+}
+
+function removeEmptyMountSourceFile(): void {
+  const file = emptyMountSourceFile
+  emptyMountSourceFile = undefined
+  if (file === undefined || !isOurEmptySourceFile(file)) return
+  try {
+    fs.unlinkSync(file)
+    fs.rmdirSync(path.dirname(file))
+  } catch (err) {
+    logForDebugging(
+      `[Sandbox Linux] Left the empty-file mount source behind: ${err}`,
+    )
+  }
+}
+
+/**
+ * Whether the placeholder of the absent file `dest` is an empty file, and not
+ * /dev/null, which nothing in the sandbox can open: bubblewrap mounts it
+ * without devices.
+ *
+ * So where programs come across the placeholders: in the home directory, and
+ * in a working directory that holds it, where the mount points are no sockets
+ * (see makeSocketMountPoints). git stops at a ~/.gitconfig that it cannot
+ * open, and `grep -r` and rg fail on every file they cannot.
+ *
+ * Not in a repository, where `git add -A` would add the empty files to the
+ * user's commit. It stops at the device. ~/.gitconfig is an empty file there
+ * too, or no git command runs.
+ */
+function opensAsEmpty(dest: string): boolean {
+  const holder = path.dirname(dest)
+  const cwd = workingDirectory()
+  const homes = pathSpellings(homedir())
+  const isInHome = homes.includes(holder)
+  if (isInHome && path.basename(dest) === '.gitconfig') return true
+  if (
+    !isInHome &&
+    (cwd === undefined ||
+      !isAtOrUnder(dest, cwd) ||
+      !homes.some(home => isAtOrUnder(home, cwd)))
+  ) {
+    return false
+  }
+  return ![holder, ...properAncestors(holder)].some(dir =>
+    fs.existsSync(path.join(dir, '.git')),
+  )
 }
 
 export const CAP_SETFCAP = 31
@@ -1238,6 +1329,8 @@ export function cleanupBwrapMountPoints(opts?: { force?: boolean }): void {
       }
     }
   }
+
+  removeEmptyMountSourceFile()
 
   for (const argsFd of [...bwrapArgsFds]) {
     closeBwrapArgsProfile(argsFd)
@@ -2188,7 +2281,7 @@ async function generateFilesystemArgs(
 ): Promise<{
   args: string[]
   mandatoryDenyArgs: number
-  /** Absent paths /dev/null is mounted at, on a file made for it. */
+  /** Absent paths a placeholder is mounted at, on a file made for it. */
   filePlaceholders: string[]
 }> {
   const args: string[] = []
@@ -2238,6 +2331,8 @@ async function generateFilesystemArgs(
   // tampered with in between) would leave the binds already emitted pointing
   // at a directory this same call has just judged not ours.
   let emptySource: string | undefined
+  // The shared empty file, likewise.
+  let emptySourceFile: string | undefined
   // Where a mount given `p` lands: `p` fully resolved, every symlink on the
   // way and not one hop. One resolution per path per wrap, so every predicate
   // below sees the same answer, and none before the mandatory-deny scan's
@@ -3032,7 +3127,9 @@ async function generateFilesystemArgs(
         case MountPointKind.Directory:
           return (emptySource ??= ensureEmptyMountSourceDir())
         case MountPointKind.File:
-          return '/dev/null'
+          return opensAsEmpty(dest)
+            ? (emptySourceFile ??= ensureEmptyMountSourceFile())
+            : '/dev/null'
         case MountPointKind.Unmakeable:
           // Never mounted: unmakeableDenyDests keeps it out of what is emitted.
           return '/dev/null'
@@ -3590,16 +3687,21 @@ async function generateFilesystemArgs(
     args.push('--ro-bind', maskedFileStoreDir, maskedFileStoreDir)
   }
 
-  // INVARIANT, for the same reason: the empty directory the placeholders above
-  // bind from must never be writable from inside the sandbox. It lives under
-  // the system temp dir, so a caller's allowWrite or a host $TMPDIR under a
-  // default write path makes it writable — and a placeholder binds it onto a
-  // DENIED destination, so a write to the source lands at the deny. Emit last,
-  // like the store, to overlay any earlier --bind that covers it. A same-uid
-  // process on the host can still swap the source between wrap and run, which
-  // is outside what this library defends against.
+  // INVARIANT, for the same reason: the empty directory and the empty file the
+  // placeholders above bind from must never be writable from inside the
+  // sandbox. Each lives under the system temp dir, so a caller's allowWrite or
+  // a host $TMPDIR under a default write path makes it writable — and a
+  // placeholder binds it onto a DENIED destination, so a write to the source
+  // lands at the deny. Emit last, like the store, to overlay any earlier
+  // --bind that covers it. A same-uid process on the host can still swap the
+  // source between wrap and run, which is outside what this library defends
+  // against.
   if (emptySource !== undefined) {
     args.push('--ro-bind', emptySource, emptySource)
+  }
+  if (emptySourceFile !== undefined) {
+    const holder = path.dirname(emptySourceFile)
+    args.push('--ro-bind', holder, holder)
   }
 
   return { args, mandatoryDenyArgs, filePlaceholders }

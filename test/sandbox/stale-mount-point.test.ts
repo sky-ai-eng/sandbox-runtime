@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test'
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test'
 import {
   chmodSync,
   existsSync,
@@ -14,7 +14,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import * as os from 'node:os'
 import { tmpdir } from 'node:os'
 import {
   wrapCommandWithSandboxLinux,
@@ -491,5 +492,105 @@ describe.if(isLinux)(
         expect(readdirSync(source)).toEqual([])
       },
     )
+
+    describe('that open as an empty file, in the home directory', () => {
+      let home: ReturnType<typeof spyOn>
+      let BASHRC: string
+
+      beforeEach(() => {
+        // Bun reads HOME once, at start.
+        home = spyOn(os, 'homedir').mockReturnValue(PROJ)
+        BASHRC = join(PROJ, '.bashrc')
+      })
+
+      afterEach(() => {
+        home.mockRestore()
+      })
+
+      it('share one source, which goes with them', async () => {
+        const command = await wrap()
+        const source = placeholderSourceAt(command, BASHRC)!
+        expect(source).toBeDefined()
+        expect(placeholderSourceAt(command, join(PROJ, '.gitconfig'))).toBe(
+          source,
+        )
+        expect(placeholderSourceAt(await wrap(), BASHRC)).toBe(source)
+
+        cleanupBwrapMountPoints({ force: true })
+        expect(emptySourceDirs()).toEqual([])
+      })
+
+      // THREAT: bubblewrap resolves the source on the host, so a link there
+      // would show the file it leads to at the placeholder.
+      it.each([
+        [
+          'it has been swapped for a symlink',
+          (p: string) => {
+            writeFileSync(join(BASE, 'secret'), SENTINEL)
+            rmSync(p)
+            symlinkSync(join(BASE, 'secret'), p)
+          },
+        ],
+        [
+          'its directory has been swapped for a symlink',
+          (p: string) => {
+            const decoy = join(BASE, 'decoy')
+            mkdirSync(decoy, { mode: 0o700 })
+            writeFileSync(join(decoy, basename(p)), '')
+            rmSync(dirname(p), { recursive: true })
+            symlinkSync(decoy, dirname(p))
+          },
+        ],
+        [
+          'something has been written into it',
+          (p: string) => {
+            chmodSync(p, 0o600)
+            writeFileSync(p, SENTINEL)
+          },
+        ],
+        [
+          'others may enter its directory',
+          (p: string) => chmodSync(dirname(p), 0o755),
+        ],
+      ])('get a fresh source when %s', async (_what, tamper) => {
+        const first = placeholderSourceAt(await wrap(), BASHRC)!
+        tamper(first)
+
+        const second = placeholderSourceAt(await wrap(), BASHRC)!
+        expect(second).not.toBe(first)
+        expect(lstatSync(second).isFile()).toBe(true)
+        expect(readFileSync(second, 'utf8')).toBe('')
+
+        cleanupBwrapMountPoints({ force: true })
+        expect(existsSync(first)).toBe(true)
+        expect(existsSync(second)).toBe(false)
+        rmSync(dirname(first), { recursive: true, force: true })
+      })
+
+      it.skipIf(!BWRAP_CAN_NAMESPACE)(
+        'refuse a write to the source from inside the sandbox',
+        async () => {
+          const source = placeholderSourceAt(
+            await wrapWithWritableTempDir(),
+            BASHRC,
+          )!
+          const attempt = run(
+            await wrapWithWritableTempDir(
+              `echo ${BOOTED}
+               chmod 600 ${source}; echo ${SENTINEL} > ${source}
+               rm -f ${source}; mv ${dirname(source)} ${BASE}/moved
+               cat ${BASHRC}; echo "cat rc=$?"`,
+            ),
+            PROJ,
+          )
+
+          expect(attempt.stdout).toContain(BOOTED)
+          expect(attempt.stdout).toContain('cat rc=0')
+          expect(attempt.stdout).not.toMatch(new RegExp(`^${SENTINEL}`, 'm'))
+          expect(readFileSync(source, 'utf8')).toBe('')
+          expect(existsSync(join(BASE, 'moved'))).toBe(false)
+        },
+      )
+    })
   },
 )
