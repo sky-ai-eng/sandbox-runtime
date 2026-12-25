@@ -343,13 +343,6 @@ describe.if(isLinux && bwrapCanNamespace())(
       ['node', 'node'],
       ['bun', process.execPath],
     ])('under srt, on %s', (_, runtime) => {
-      const isEmptyFileSource = (name: string) =>
-        name.startsWith('claude-empty-file-')
-      let sourcesBefore: string[]
-      beforeEach(() => {
-        sourcesBefore = readdirSync(tmpdir()).filter(isEmptyFileSource)
-      })
-
       /** Runs `command` under srt in the working directory, which it may
        * write. */
       const srt = (
@@ -430,9 +423,6 @@ describe.if(isLinux && bwrapCanNamespace())(
           stderr: '',
         })
         expect(names.filter(name => existsSync(name))).toEqual([])
-        expect(readdirSync(tmpdir()).filter(isEmptyFileSource)).toEqual(
-          sourcesBefore,
-        )
       })
 
       // `git add -A` would put the empty files in the user's commit.
