@@ -33,6 +33,7 @@ import {
   DEFAULT_MANDATORY_DENY_SEARCH_DEPTH,
   wayOfAllowed,
   warnOfPlantableLink,
+  whereItLeads,
 } from './sandbox-utils.js'
 import type {
   FsReadRestrictionConfig,
@@ -704,9 +705,9 @@ function opensAsEmpty(dest: string): boolean {
 }
 
 /**
- * Make the mount point of each placeholder in `dests` that is to open as an
- * empty file, and have `args` bind it over itself, as a protected file that is
- * there is bound, in place of /dev/null.
+ * Make the mount point of each placeholder in `dests` an empty file, and have
+ * `args` bind it over itself, as a protected file that is there is bound, in
+ * place of /dev/null.
  *
  * THREAT: one empty file under the temp directory would do for all of them,
  * but a sandbox that started before it was made and may write there could
@@ -715,7 +716,7 @@ function opensAsEmpty(dest: string): boolean {
  * Best effort: where the file cannot be made, /dev/null stays.
  */
 function bindEmptyMountPoints(args: string[], dests: readonly string[]): void {
-  const made = new Set(dests.filter(opensAsEmpty).filter(makeEmptyMountPoint))
+  const made = new Set(dests.filter(makeEmptyMountPoint))
   for (let i = 2; i < args.length; i++) {
     if (
       args[i - 2] === '--ro-bind' &&
@@ -2203,6 +2204,8 @@ async function generateFilesystemArgs(
   mandatoryDenyArgs: number
   /** Absent paths /dev/null is mounted at, on a file made for it. */
   filePlaceholders: string[]
+  /** Those of them that are to open as an empty file. */
+  emptyFilePlaceholders: string[]
 }> {
   const args: string[] = []
   const filePlaceholders: string[] = []
@@ -3595,7 +3598,22 @@ async function generateFilesystemArgs(
     args.push('--ro-bind', maskedFileStoreDir, maskedFileStoreDir)
   }
 
-  return { args, mandatoryDenyArgs, filePlaceholders }
+  // THREAT: a program on the host, or another sandbox, can write into a mount
+  // point while the command runs, and the command would read it there. For a
+  // file that denyRead names, it must not.
+  let emptyFilePlaceholders = filePlaceholders.filter(opensAsEmpty)
+  if (emptyFilePlaceholders.length > 0) {
+    const absentReadDenies = new Set(
+      readDenyPlan().flatMap(({ normalizedPath, mount }) =>
+        mount === undefined ? [whereItLeads(normalizedPath)] : [],
+      ),
+    )
+    emptyFilePlaceholders = emptyFilePlaceholders.filter(
+      dest => !absentReadDenies.has(dest),
+    )
+  }
+
+  return { args, mandatoryDenyArgs, filePlaceholders, emptyFilePlaceholders }
 }
 
 /**
@@ -3905,6 +3923,7 @@ export async function wrapCommandWithSandboxLinux(
       args: fsArgs,
       mandatoryDenyArgs,
       filePlaceholders,
+      emptyFilePlaceholders,
     } = await generateFilesystemArgs(
       readConfig,
       writeConfig,
@@ -3921,7 +3940,7 @@ export async function wrapCommandWithSandboxLinux(
       filePlaceholders,
       bwrapPath ?? findHostProgram(BWRAP.name),
     )
-    bindEmptyMountPoints(fsArgs, filePlaceholders)
+    bindEmptyMountPoints(fsArgs, emptyFilePlaceholders)
     const mountsStart = bwrapArgs.length
     bwrapArgs.push(...fsArgs)
     const mounts = {

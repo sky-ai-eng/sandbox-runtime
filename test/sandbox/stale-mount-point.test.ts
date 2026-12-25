@@ -349,6 +349,39 @@ describe.if(isLinux)(
         expect(readdirSync(PROJ)).toEqual([])
       })
 
+      // THREAT: what a program on the host writes into the mount point would
+      // otherwise be read in the sandbox, whatever denyRead says.
+      it('are covered with /dev/null where denyRead names the file', async () => {
+        const GITCONFIG = join(PROJ, '.gitconfig')
+        const link = join(BASE, 'link')
+        symlinkSync(PROJ, link)
+        const command = await wrapCommandWithSandboxLinux({
+          command: `until [ -e go ]; do sleep 0.05; done
+                    cat .gitconfig .bashrc; echo rc=$?`,
+          needsNetworkRestriction: false,
+          readConfig: { denyOnly: [GITCONFIG, join(link, '.bashrc')] },
+          writeConfig: { allowOnly: [AREA], denyWithinAllow: [] },
+        })
+        const PROFILE = join(PROJ, '.profile')
+        expect(lastMountAt(command, PROFILE)).toBe(
+          `--ro-bind ${PROFILE} ${PROFILE}`,
+        )
+        for (const dest of [GITCONFIG, BASHRC]) {
+          expect(lastMountAt(command, dest)).toBe(`--ro-bind /dev/null ${dest}`)
+        }
+
+        if (!BWRAP_CAN_NAMESPACE) return
+        const attempt = run(
+          `( until [ -e .gitconfig ] && [ -e .bashrc ]; do sleep 0.05; done
+             chmod 600 .gitconfig .bashrc
+             echo ${SENTINEL} | tee .gitconfig > .bashrc; touch go ) & ${command}; wait`,
+          PROJ,
+        )
+        expect(readFileSync(GITCONFIG, 'utf8')).toBe(`${SENTINEL}\n`)
+        expect(attempt.stdout).toContain('rc=1')
+        expect(attempt.stdout).not.toContain(SENTINEL)
+      })
+
       it.each([
         [
           'the file cannot be made',
