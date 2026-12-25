@@ -1986,6 +1986,11 @@ function generateSandboxProfile({
     '  (sysctl-name "kern.maxfiles")',
     '  (sysctl-name "kern.maxfilesperproc")',
     '  (sysctl-name "kern.maxproc")',
+    // How much of the machine's memory is free, in percent. A command can also
+    // see free memory with vm_stat. .NET 9 and later take a refused read for
+    // full memory, and then run more full garbage collections (measured on
+    // macOS 27.0, arm64).
+    '  (sysctl-name "kern.memorystatus_level")',
     '  (sysctl-name "kern.ngroups")',
     '  (sysctl-name "kern.osproductversion")',
     '  (sysctl-name "kern.osrelease")',
@@ -2002,6 +2007,10 @@ function generateSandboxProfile({
     '  (sysctl-name "machdep.ptrauth_enabled")',
     '  (sysctl-name "security.mac.lockdown_mode_state")',
     '  (sysctl-name "sysctl.proc_cputype")',
+    // Whether this process runs under Rosetta. An x86-64 .NET program takes
+    // Apple Silicon for an Intel Mac when the read is refused (measured on
+    // macOS 27.0).
+    '  (sysctl-name "sysctl.proc_translated")',
     '  (sysctl-name "vm.loadavg")',
     '  (sysctl-name-prefix "hw.optional.arm")',
     '  (sysctl-name-prefix "hw.optional.arm.")',

@@ -139,6 +139,30 @@ Puppeteer's `headless: true` starts the full Chrome too, and does not work in th
 
 Measured on macOS 27.0 (arm64) with Chromium 161, Playwright 1.66.1, and Puppeteer 26.3.0.
 
+## .NET
+
+A .NET program starts, and `dotnet build` works, with none of the macOS-only options. The exceptions:
+
+- **Listing connections.** `IPGlobalProperties.GetActiveTcpConnections()`, `GetActiveTcpListeners()`, and `GetActiveUdpListeners()` never return. .NET repeats the refused read without end. To let them work, list the sysctls they read:
+
+  ```json
+  {
+    "allowSysctlRead": [
+      "net.inet.tcp.pcblist",
+      "net.inet.tcp.pcbcount",
+      "net.inet.udp.pcblist",
+      "net.inet.udp.pcbcount"
+    ]
+  }
+  ```
+
+  The command can then read the connections of the whole machine. See [Limitations](../security/limitations.md#allowsysctlread-macos).
+
+- **Network statistics.** `GetTcpIPv4Statistics()`, `GetUdpIPv4Statistics()`, and `GetIPv4GlobalStatistics()` throw `NetworkInformationException`. They work with `net.inet.tcp.stats`, `net.inet.tcp.pcbcount`, `net.inet.udp.stats`, `net.inet.udp.pcbcount`, `net.inet.ip.stats`, `net.inet.ip.ttl`, and `net.inet.ip.forwarding` in `allowSysctlRead`.
+- **.NET 6.** It ends at startup with `Failed to create CoreCLR, HRESULT: 0x80004005` when the folder `TMPDIR` names does not exist. `srt` sets `TMPDIR` to `/tmp/claude` and does not create it, so run `mkdir -p "$TMPDIR"` first.
+
+Measured on macOS 27.0 (arm64) with .NET 6.0.36, 8.0.34, 9.0.23, 10.0.16, and 11.0.1, and with the x86-64 build of 10.0.16 under Rosetta.
+
 ## Violation log
 
 `srt` reads the system's sandbox violation log. See [Troubleshooting](../users/troubleshooting.md#macos).
