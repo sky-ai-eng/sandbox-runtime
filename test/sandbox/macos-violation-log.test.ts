@@ -111,7 +111,7 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
     commandId: string,
     script: string,
     edit = (wrapped: string): string => wrapped,
-  ): Promise<string> {
+  ): Promise<void> {
     const wrapped = await SandboxManager.wrapWithSandbox(
       script,
       undefined,
@@ -119,14 +119,11 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
       undefined,
       { commandId },
     )
-    let out = ''
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(edit(wrapped), { shell: true, stdio: 'pipe' })
-      child.stdout.on('data', d => (out += String(d)))
-      child.stderr.on('data', d => (out += String(d)))
-      child.on('error', reject).on('exit', () => resolve())
+      spawn(edit(wrapped), { shell: true, stdio: 'ignore' })
+        .on('error', reject)
+        .on('exit', () => resolve())
     })
-    return out
   }
 
   async function until(done: () => boolean, what: string): Promise<void> {
@@ -229,50 +226,32 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
 
   it('records nothing for a name lookup', async () => {
     const rule = '(allow network-outbound (control-name "com.apple.netsrc"))'
+    // Whether a lookup connects to this kernel control depends on the machine:
+    // one of localhost does on CI's arm64 Macs, and not on its x86-64 ones. So
+    // the script looks a name up, and then connects to the control itself.
+    const python = `from socket import *
+getaddrinfo("localhost", 80)
+socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL).connect("com.apple.netsrc")`
     const lookUp = async (
       id: string,
       edit?: (wrapped: string) => string,
     ): Promise<string[]> => {
-      const script = `python3 -c 'import socket
-try:
-    socket.getaddrinfo("localhost", 80)
-    print("getaddrinfo-ok")
-except OSError as e:
-    print("getaddrinfo-errno-" + str(e.errno))
-'; : > '${outside}/${id}'`
-      const out = await runDenied(id, script, edit)
+      const script = `python3 -c '${python}'; : > '${outside}/${id}'`
+      await runDenied(id, script, edit)
       await until(
         () => violationsOf(id).some(l => l.endsWith(`/${id}`)),
         'the denied write that follows the lookup',
       )
-      console.error(`DIAGNOSTIC ${id} child output:`, JSON.stringify(out))
       return violationsOf(id).filter(l => l.includes('network-outbound'))
     }
     expect(await lookUp('lookup')).toEqual([])
-    // The same lookup is recorded when the profile lacks the rule. Its
-    // violation is logged before the write that follows it, but the log
-    // stream can deliver the two out of order, so the write showing up does
-    // not mean this one already has; wait for it on its own.
-    const id = 'refused-lookup'
-    await lookUp(id, wrapped => {
+    // The same script is recorded when the profile lacks the rule.
+    const refused = await lookUp('refused-lookup', wrapped => {
       expect(wrapped).toContain(rule)
       return wrapped.replace(rule, '')
     })
-    try {
-      await until(
-        () => violationsOf(id).some(l => l.includes('network-outbound')),
-        'the network-outbound violation from the refused lookup',
-      )
-    } catch (e) {
-      console.error(
-        `DIAGNOSTIC all violations for ${id}:`,
-        JSON.stringify(violationsOf(id)),
-      )
-      throw e
-    }
-    const refused = violationsOf(id).filter(l => l.includes('network-outbound'))
     expect(refused.join('\n')).toMatch(/deny\(1\) network-outbound$/m)
-  }, 45_000)
+  }, 30_000)
 
   it('records a denied write to a file named like such a read', async () => {
     const names = [
