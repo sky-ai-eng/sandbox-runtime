@@ -23,7 +23,7 @@ The profile matches glob patterns itself, so a pattern covers files created afte
 - `allowPty`: pseudo-terminal operations.
 - `allowSysctlRead`: sysctls the command may read, by name.
 - `allowAppleEvents`: `open`, `osascript`, and Apple Events. It removes code-execution isolation.
-- `enableWeakerNetworkIsolation`: access to `com.apple.trustd.agent`, which Go programs need to verify TLS through a MITM proxy.
+- `enableWeakerNetworkIsolation`: access to `com.apple.trustd.agent`, which Go programs need to verify TLS through a MITM proxy, and .NET programs need for every HTTPS request.
 - `network.allowUnixSockets`: an allowlist of Unix socket paths. See [Network rules](../users/network.md#unix-sockets).
 - `network.allowMachLookup` and `network.allowMachRegister`: Mach services the command may look up, and names it may register. See [Network rules](../users/network.md#mach-services-macos).
 
@@ -143,8 +143,11 @@ Measured on macOS 27.0 (arm64) with Chromium 161, Playwright 1.66.1, and Puppete
 
 ## .NET
 
-A .NET program starts, and `dotnet build` works, with none of the macOS-only options. The exceptions:
+A .NET program starts with none of the macOS-only options. These need more:
 
+- **HTTPS, and so `dotnet restore`.** Every HTTPS request fails with `The SSL connection could not be established`, and a restore that downloads a package fails with `error NU1301`, even when the domain is allowed. .NET verifies certificates through `com.apple.trustd.agent`, which `enableWeakerNetworkIsolation` opens. Read [what it gives a command](../security/limitations.md#enableweakernetworkisolation-macos) first. A project whose packages were restored outside the sandbox builds without it.
+- **A build of several projects.** `dotnet build` hangs for minutes, and may then print `Build FAILED.` with `0 Error(s)`. MSBuild reaches its worker processes through Unix sockets, which the profile refuses. Build one project at a time, with `dotnet build -m:1`.
+- **The temporary folder.** `srt` sets `TMPDIR` to `/tmp/claude` and does not create it. Without the folder, `dotnet build` of .NET 10 and 11 fails with `error MSB1025`, and a .NET 6 program ends at startup with `Failed to create CoreCLR, HRESULT: 0x80004005`. Run `mkdir -p "$TMPDIR"` first.
 - **Listing connections.** `IPGlobalProperties.GetActiveTcpConnections()`, `GetActiveTcpListeners()`, and `GetActiveUdpListeners()` never return. .NET repeats the refused read without end. To let them work, list the sysctls they read:
 
   ```json
@@ -161,9 +164,8 @@ A .NET program starts, and `dotnet build` works, with none of the macOS-only opt
   The command can then read the connections of the whole machine. See [Limitations](../security/limitations.md#allowsysctlread-macos).
 
 - **Network statistics.** `GetTcpIPv4Statistics()`, `GetUdpIPv4Statistics()`, and `GetIPv4GlobalStatistics()` throw `NetworkInformationException`. They work with `net.inet.tcp.stats`, `net.inet.tcp.pcbcount`, `net.inet.udp.stats`, `net.inet.udp.pcbcount`, `net.inet.ip.stats`, `net.inet.ip.ttl`, and `net.inet.ip.forwarding` in `allowSysctlRead`.
-- **.NET 6.** It ends at startup with `Failed to create CoreCLR, HRESULT: 0x80004005` when the folder `TMPDIR` names does not exist. `srt` sets `TMPDIR` to `/tmp/claude` and does not create it, so run `mkdir -p "$TMPDIR"` first.
 
-Measured on macOS 27.0 (arm64) with .NET 6.0.36, 8.0.34, 9.0.23, 10.0.16, and 11.0.1, and with the x86-64 build of 10.0.16 under Rosetta.
+Measured on macOS 27.0 (arm64) with .NET 6.0.36, 8.0.34, 9.0.23, 10.0.16, and 11.0.1.
 
 ## Violation log
 

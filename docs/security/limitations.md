@@ -36,7 +36,7 @@ The Linux implementation provides strong filesystem and network isolation. The `
 
 ## `enableWeakerNetworkIsolation` (macOS)
 
-`enableWeakerNetworkIsolation` re-enables access to `com.apple.trustd.agent`, which Go programs need to verify TLS certificates through the macOS Security framework. This opens a potential data exfiltration vector through the trustd service. Enable it only when Go TLS verification is required, for example when using `httpProxyPort` with a MITM proxy and custom CA.
+`enableWeakerNetworkIsolation` re-enables access to `com.apple.trustd.agent`, which Go programs need to verify TLS certificates through the macOS Security framework. This opens a potential data exfiltration vector through the trustd service. Enable it only when Go TLS verification is required, for example when using `httpProxyPort` with a MITM proxy and custom CA, or for a [.NET](../platforms/macos.md#net) program that makes HTTPS requests.
 
 ## `allowAppleEvents` (macOS)
 

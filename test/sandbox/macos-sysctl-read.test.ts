@@ -37,6 +37,8 @@ describe.if(!isWindows)('the macOS profile with allowSysctlRead', () => {
     for (const name of [
       'hw.optional.neon',
       'kern.memorystatus_level',
+      'kern.nisdomainname',
+      'security.mac.sandbox.sentinel',
       'sysctl.proc_translated',
     ]) {
       expect(unset).toContain(`  (sysctl-name "${name}")`)
@@ -144,6 +146,8 @@ describe.if(isMacOS)('allowSysctlRead', () => {
   it('is not needed for the names that Qt and .NET read', async () => {
     const names = [
       'kern.memorystatus_level',
+      'kern.nisdomainname',
+      'security.mac.sandbox.sentinel',
       // An x86-64 Mac need not have these.
       ...(process.arch === 'arm64'
         ? ['hw.optional.neon', 'sysctl.proc_translated']

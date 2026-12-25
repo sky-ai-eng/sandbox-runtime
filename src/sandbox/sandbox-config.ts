@@ -1324,8 +1324,9 @@ export const SandboxRuntimeConfigSchema = z
       .describe(
         'Enable weaker network isolation to allow access to com.apple.trustd.agent (macOS only). ' +
           'This is needed for Go programs (gh, gcloud, terraform, kubectl, etc.) to verify TLS certificates ' +
-          'when using httpProxyPort with a MITM proxy and custom CA. Enabling this opens a potential data ' +
-          'exfiltration vector through the trustd service. Only enable if you need Go TLS verification.',
+          'when using httpProxyPort with a MITM proxy and custom CA, and for .NET programs to make any ' +
+          'HTTPS request. Enabling this opens a potential data exfiltration vector through the trustd ' +
+          'service. Only enable if you need Go or .NET TLS verification.',
       ),
     allowAppleEvents: z
       .boolean()
