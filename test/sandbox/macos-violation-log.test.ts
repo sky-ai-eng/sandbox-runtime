@@ -107,7 +107,11 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
       .getViolationsForCommand(commandId)
       .map(v => v.line)
 
-  async function runDenied(commandId: string, script: string): Promise<void> {
+  async function runDenied(
+    commandId: string,
+    script: string,
+    edit = (wrapped: string): string => wrapped,
+  ): Promise<void> {
     const wrapped = await SandboxManager.wrapWithSandbox(
       script,
       undefined,
@@ -116,7 +120,7 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
       { commandId },
     )
     await new Promise<void>((resolve, reject) => {
-      spawn(wrapped, { shell: true, stdio: 'ignore' })
+      spawn(edit(wrapped), { shell: true, stdio: 'ignore' })
         .on('error', reject)
         .on('exit', () => resolve())
     })
@@ -219,6 +223,35 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
       violationsOf('reader').filter(l => l.includes('system-info')),
     ).toEqual([])
   }, 20_000)
+
+  it('records nothing for a name lookup', async () => {
+    const rule = '(allow network-outbound (control-name "com.apple.netsrc"))'
+    // Whether a lookup connects to this kernel control depends on the machine:
+    // one of localhost does on CI's arm64 Macs, and not on its x86-64 ones. So
+    // the script looks a name up, and then connects to the control itself.
+    const python = `from socket import *
+getaddrinfo("localhost", 80)
+socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL).connect("com.apple.netsrc")`
+    const lookUp = async (
+      id: string,
+      edit?: (wrapped: string) => string,
+    ): Promise<string[]> => {
+      const script = `python3 -c '${python}'; : > '${outside}/${id}'`
+      await runDenied(id, script, edit)
+      await until(
+        () => violationsOf(id).some(l => l.endsWith(`/${id}`)),
+        'the denied write that follows the lookup',
+      )
+      return violationsOf(id).filter(l => l.includes('network-outbound'))
+    }
+    expect(await lookUp('lookup')).toEqual([])
+    // The same script is recorded when the profile lacks the rule.
+    const refused = await lookUp('refused-lookup', wrapped => {
+      expect(wrapped).toContain(rule)
+      return wrapped.replace(rule, '')
+    })
+    expect(refused.join('\n')).toMatch(/deny\(1\) network-outbound$/m)
+  }, 30_000)
 
   it('records a denied write to a file named like such a read', async () => {
     const names = [

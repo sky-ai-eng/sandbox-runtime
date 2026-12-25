@@ -2061,6 +2061,37 @@ function generateSandboxProfile({
   if (!needsNetworkRestriction) {
     profile.push('(allow network*)')
   } else {
+    // getaddrinfo asks this kernel control which local address each of its
+    // results would be reached from, and sorts them by the answer. The control
+    // sends nothing. When the connect is refused, a lookup still succeeds, but
+    // records a violation that names no destination.
+    profile.push('(allow network-outbound (control-name "com.apple.netsrc"))')
+
+    // The kernel checks sendfile(2) as network-outbound with no peer address,
+    // which no (remote ...) filter matches. It sends only on a connected
+    // socket, so the peer is one the other rules let through.
+    //
+    // THREAT: socket-domain and socket-type scope this allow to sendfile.
+    // Drop either, and the same (require-not (remote ip "*:*")) also admits
+    // an ordinary connect() or sendto() on any IPv4 TCP socket whose
+    // destination Seatbelt does not classify as an IP address -- full
+    // outbound access, not just sendfile.
+    //
+    // require-not comes first in the require-all. Measured on macOS 27.0
+    // (arm64) and macOS 15 (arm64, x86-64): with socket-domain or socket-type
+    // listed first instead, this rule also silently denies about half of
+    // the ports a sibling (allow network-outbound (remote ip
+    // "localhost:N")) would otherwise admit, which ports depending on the
+    // exact number. Reordering removes it. The profile allows the same
+    // calls either way.
+    profile.push(
+      '(allow network-outbound',
+      '  (require-all',
+      '    (require-not (remote ip "*:*"))',
+      '    (socket-domain AF_INET)',
+      '    (socket-type SOCK_STREAM)))',
+    )
+
     // Allow local binding if requested.
     //
     // bind/inbound use (local ip "*:*") instead of "localhost:*" because modern
