@@ -152,17 +152,17 @@ describe.if(isLinux)('Symlinked deny paths (resolve-before-mask)', () => {
 
     // A directory is what stands in for the first missing component.
     expect(countMounts(result, '--ro-bind', '/dev/null', linkTarget)).toBe(0)
-    expect(result).toMatch(new RegExp(`--ro-bind \\S+ ${linkTarget} `))
+    expect(countMounts(result, '--tmpfs', linkTarget)).toBe(1)
   })
 
   /** The placeholders beneath PROJ: what stands in, by where. */
   const placeholders = (result: string): Record<string, string> =>
     Object.fromEntries(
-      [...result.matchAll(/--ro-bind (\S+) (\S+)/g)]
-        .filter(([, from, at]) => from !== at && at!.startsWith(`${PROJ}/`))
-        .map(([, from, at]) => [
+      [...result.matchAll(/--(ro-bind \/dev\/null|remount-ro) (\S+)/g)]
+        .filter(([, , at]) => at!.startsWith(`${PROJ}/`))
+        .map(([, mount, at]) => [
           at!.slice(PROJ.length + 1),
-          from === '/dev/null' ? 'file' : 'directory',
+          mount === 'remount-ro' ? 'directory' : 'file',
         ]),
     )
 

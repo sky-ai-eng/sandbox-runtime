@@ -318,7 +318,7 @@ describe.if(isLinux)('Deny binds under a read-only denied directory', () => {
     // that holds PROJ and everything else uncreatable.
     expect(countMounts(command, '--ro-bind', '/', '/')).toBe(2)
     expect(command).not.toContain(`/dev/null ${PROJ}/`)
-    expect(command).not.toMatch(/--ro-bind \S*claude-empty-\S+ \S*\/proj\//)
+    expect(command).not.toMatch(/--remount-ro \S*\/proj\//)
   })
 
   it('re-applies a read-deny mask and tmpfs shadowed by a bind of "/" alone', async () => {
@@ -1162,9 +1162,8 @@ describe.if(isLinux)('Deny binds under a read-only denied directory', () => {
       })
 
       const placeholdersIn = (command: string, dir: string) =>
-        mountsOf(command)
-          .filter(m => /^--ro-bind (\/dev\/null|\S*claude-empty-\S+) /.test(m))
-          .map(mount => mount.split(' ').at(-1) ?? '')
+        [...command.matchAll(/--(?:ro-bind \/dev\/null|remount-ro) (\S+)/g)]
+          .map(([, dest]) => dest!)
           .filter(dest => isAtOrUnder(dest, dir))
 
       const wrapHere = (
@@ -1644,7 +1643,7 @@ describe.if(isLinux)('Deny binds under a read-only denied directory', () => {
       expect(countMounts(rootDeniedWhole, '--ro-bind', '/dev/null', mcp)).toBe(
         0,
       )
-      expect(rootDeniedWhole).not.toContain('claude-empty-')
+      expect(rootDeniedWhole).not.toContain('--remount-ro')
 
       // A second allow entry vetoes '/' — it lies strictly beneath it — and
       // so does a single read-deny directory, the re-application's trigger.

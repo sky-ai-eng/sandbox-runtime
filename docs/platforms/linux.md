@@ -74,7 +74,7 @@ The static `apply-seccomp` binaries cover x64 and arm64. On other architectures,
 For a `denyWrite` path that does not exist under a writable directory, a placeholder is first created at that path: an empty, read-only file, a socket in the working directory and below it (see [Files that are always write-protected](../users/protected-files.md#linux)), or an empty directory for a missing intermediate component. It exists on the host while a sandbox is alive. For example, a `.git/config.lock` placeholder makes `git config` report "could not lock config file". The placeholder is removed afterward. If the process dies from `SIGKILL` or the OOM killer, it stays until you delete it, and a later command binds it read-only like any other path. `git status` does not list a socket that stayed; `ls -A` does.
 
 - No placeholder is made in a directory the user cannot write and cannot make writable (another user's directory, a read-only file system). The command cannot create the path there either.
-- A socket, and any placeholder on a Windows drive under WSL 2 (`/mnt/c`), is created when the command is wrapped, and stays until `cleanupAfterCommand()` or `reset()`.
+- A socket, an empty file in a home directory, and any placeholder on a Windows drive under WSL 2 (`/mnt/c`), is created when the command is wrapped, and stays until `cleanupAfterCommand()` or `reset()`.
 
 ## Large profiles
 

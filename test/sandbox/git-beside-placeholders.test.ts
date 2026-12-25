@@ -33,10 +33,10 @@ import { isLinux } from '../helpers/platform.js'
 const CLI_PATH = join(process.cwd(), 'dist', 'cli.js')
 
 /**
- * An absent write-denied path is covered with /dev/null, on a mount point that
- * is there on the host for as long as the command runs. git lists a directory
- * by its mount points, so what they are decides what `git status` shows and
- * what `git add -A` tries to add.
+ * An absent write-denied path is covered with /dev/null, or an empty file in
+ * the home directory, on a mount point that is there on the host for as long
+ * as the command runs. git lists a directory by its mount points, so what they
+ * are decides what `git status` shows and what `git add -A` tries to add.
  */
 describe.if(isLinux && bwrapCanNamespace())(
   'git in a directory with placeholders',
@@ -343,8 +343,13 @@ describe.if(isLinux && bwrapCanNamespace())(
       ['node', 'node'],
       ['bun', process.execPath],
     ])('under srt, on %s', (_, runtime) => {
-      /** Runs `command` under srt in REPO, with REPO writable. */
-      const srt = (command: string, home: string) => {
+      /** Runs `command` under srt in the working directory, which it may
+       * write. */
+      const srt = (
+        command: string,
+        home: string,
+        overrides: NodeJS.ProcessEnv = {},
+      ) => {
         const settings = join(BASE, 'settings.json')
         writeFileSync(
           settings,
@@ -356,7 +361,11 @@ describe.if(isLinux && bwrapCanNamespace())(
         const { status, stdout, stderr } = spawnSync(
           runtime,
           [CLI_PATH, '--settings', settings, '-c', command],
-          { encoding: 'utf8', timeout: 15_000, env: { ...env, HOME: home } },
+          {
+            encoding: 'utf8',
+            timeout: 15_000,
+            env: { ...env, HOME: home, ...overrides },
+          },
         )
         return { status, stdout, stderr }
       }
@@ -383,6 +392,53 @@ describe.if(isLinux && bwrapCanNamespace())(
         expect(status).toBe(0)
         expect(stdout).not.toContain('./')
         expect(stdout).toContain('.bashrc\n')
+      })
+
+      it.each([
+        ['the home directory', '.'],
+        ['a directory that holds the home directory', 'me'],
+      ])('lets git and a search read %s', (_, home) => {
+        const at = join(BASE, 'at')
+        mkdirSync(join(at, home), { recursive: true })
+        process.chdir(at)
+        writeFileSync('new', 'needle\n')
+        const names = [...DANGEROUS_FILES, join(home, '.srt-settings.json')]
+
+        const { stdout, stderr } = srt(
+          `grep -r needle .; echo grep=$?
+           git init -q made && git -C made status --short; echo git=$?
+           for name in ${names.join(' ')}; do
+             [ -f $name ] && ! [ -s $name ] || echo no empty file: $name
+             (echo x > $name) 2>/dev/null && echo wrote $name
+             chmod u+w $name 2>/dev/null && echo changed $name
+             rm -f $name 2>/dev/null && echo removed $name
+             mv $name aside 2>/dev/null && echo moved $name
+           done; echo done`,
+          join(at, home),
+          { GIT_CONFIG_GLOBAL: undefined },
+        )
+
+        expect({ stdout, stderr }).toEqual({
+          stdout: './new:needle\ngrep=0\ngit=0\ndone\n',
+          stderr: '',
+        })
+        expect(names.filter(name => existsSync(name))).toEqual([])
+      })
+
+      // `git add -A` would put the empty files in the user's commit.
+      it('has no empty file but .gitconfig in a home directory that is a repository', () => {
+        writeFileSync('new', 'x')
+
+        const { stdout } = srt(
+          `git status --short -- new sub; echo git=$?
+           for name in ${DANGEROUS_FILES.join(' ')}; do [ -f $name ] && echo $name; done
+           git add -A 2>/dev/null; git diff --cached --name-only`,
+          REPO,
+          { GIT_CONFIG_GLOBAL: undefined },
+        )
+
+        expect(stdout).toBe('?? new\ngit=0\n.gitconfig\n')
+        expect(DANGEROUS_FILES.filter(name => existsSync(name))).toEqual([])
       })
     })
   },

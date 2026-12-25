@@ -506,8 +506,10 @@ describe.if(!isWindows)('property: realPathOf', () => {
             paths.forEach((p, i) => {
               const real = answer(() => realPathOf(p))
               const kernel = fileAt(resolve(p))
-              // macOS 26 stops at a slash that macOS 15 drops.
-              const stops = isMacOS && kernel === 'ENOTDIR'
+              // macOS 26 stops at a slash that macOS 15 drops, and macOS
+              // after 32 links, where realPathOf follows 40.
+              const stops =
+                isMacOS && (kernel === 'ENOTDIR' || kernel === 'ELOOP')
               if (!stops || !real.startsWith('/')) {
                 expect([p, real.startsWith('/') ? fileAt(real) : real]).toEqual(
                   [p, kernel],

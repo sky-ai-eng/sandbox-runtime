@@ -1,7 +1,10 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-/** As many links as the kernel follows on the way to one path. */
+/**
+ * As many links as Linux follows on the way to one path. macOS stops after 32,
+ * so a deny there can cover more than it has to, and never less.
+ */
 const MAX_LINKS = 40
 
 /**
@@ -36,7 +39,7 @@ function textOf(ask: typeof fs.readlinkSync, at: string): string {
  * the parent of the real directory reached.
  *
  * An error carries the `code` the kernel gave the call that failed, ELOOP
- * past the number of links the kernel follows, and EILSEQ where the way leads
+ * past the number of links followed here, and EILSEQ where the way leads
  * through a name that is no text.
  */
 export function realPathOf(p: string): string {

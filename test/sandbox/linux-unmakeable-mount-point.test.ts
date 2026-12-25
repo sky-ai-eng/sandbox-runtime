@@ -147,10 +147,7 @@ describe.if(isLinux)('A placeholder where no mount point can be made', () => {
   /** The mounts that land at `dest`. */
   const mountsAt = (command: string, dest: string): string[] =>
     mountsOf(command).filter(mount => mount.endsWith(` ${dest}`))
-  const emptyDirectoryAt = (dest: string) =>
-    expect.stringMatching(
-      new RegExp(`^--ro-bind \\S*claude-empty-\\S+ ${dest}$`),
-    )
+  const emptyDirectoryAt = (dest: string) => `--tmpfs ${dest}`
 
   describe('by what the parent directory answers', () => {
     // What access() says of the parent, whose it is, and whether the
