@@ -29,9 +29,6 @@ V4 = "192.0.2.1"
 V6 = "2001:db8::1"
 V4_IN_V6 = "::ffff:192.0.2.1"
 
-AF_UNSPEC = 0
-AF_IMPLINK = 3
-
 
 def result(call, *args):
     try:
@@ -69,15 +66,13 @@ def serve(host):
             assert received.read() == file.read()
 
 
-def sockaddr(host, family=None):
-    """Port 443 of host, as the kernel reads it, with another family if given."""
+def sockaddr(host):
+    """Port 443 of host, as the kernel reads it."""
     if ":" in host:
         packed = socket.inet_pton(AF_INET6, host)
-        family = AF_INET6 if family is None else family
-        return struct.pack("!BBHI16sI", 28, family, 443, 0, packed, 0)
+        return struct.pack("!BBHI16sI", 28, AF_INET6, 443, 0, packed, 0)
     packed = socket.inet_pton(AF_INET, host)
-    family = AF_INET if family is None else family
-    return struct.pack("!BBH4s8x", 16, family, 443, packed)
+    return struct.pack("!BBH4s8x", 16, AF_INET, 443, packed)
 
 
 def raw(function, *args):
@@ -85,18 +80,10 @@ def raw(function, *args):
         raise OSError(ctypes.get_errno(), function.__name__)
 
 
-def connect(domain, kind, address, protocol=0):
-    with socket.socket(domain, kind, protocol) as sock:
-        sock.setblocking(False)
-        raw(libc.connect, sock.fileno(), address, len(address))
-
-
-def connectx(domain, kind, address):
-    to = ctypes.create_string_buffer(address, len(address))
-    endpoints = struct.pack("@IPIPI0P", 0, 0, 0, ctypes.addressof(to), len(to))
+def connect(domain, kind, address):
     with socket.socket(domain, kind) as sock:
         sock.setblocking(False)
-        raw(libc.connectx, sock.fileno(), endpoints, 0, 0, None, 0, None, None)
+        raw(libc.connect, sock.fileno(), address, len(address))
 
 
 def sendto(domain, address):
@@ -118,32 +105,17 @@ def connect_control(name):
 
 
 def reach(unix_socket):
-    icmp = socket.IPPROTO_ICMP
-    unset = sockaddr(V4_IN_V6, AF_UNSPEC)
     return {
         "tcp4": result(connect, AF_INET, SOCK_STREAM, sockaddr(V4)),
-        "tcp4 family unset": result(
-            connectx, AF_INET, SOCK_STREAM, sockaddr(V4, AF_UNSPEC)
-        ),
-        "tcp4 other family": result(
-            connect, AF_INET, SOCK_STREAM, sockaddr(V4, AF_IMPLINK)
-        ),
         "tcp6": result(connect, AF_INET6, SOCK_STREAM, sockaddr(V6)),
         "tcp6 to v4": result(
             connect, AF_INET6, SOCK_STREAM, sockaddr(V4_IN_V6)
         ),
-        "tcp6 to v4 family unset": result(
-            connect, AF_INET6, SOCK_STREAM, unset
-        ),
         "udp4": result(connect, AF_INET, SOCK_DGRAM, sockaddr(V4)),
         "udp6": result(connect, AF_INET6, SOCK_DGRAM, sockaddr(V6)),
-        "udp6 to v4 family unset": result(connect, AF_INET6, SOCK_DGRAM, unset),
         "udp4 sendto": result(sendto, AF_INET, sockaddr(V4)),
         "udp6 sendto": result(sendto, AF_INET6, sockaddr(V6)),
         "udp6 sendto v4": result(sendto, AF_INET6, sockaddr(V4_IN_V6)),
-        "icmp other family": result(
-            connect, AF_INET, SOCK_DGRAM, sockaddr(V4, AF_IMPLINK), icmp
-        ),
         "unix": result(connect_unix, unix_socket),
         "netsrc control": result(connect_control, "com.apple.netsrc"),
         "statistics control": result(

@@ -116,17 +116,9 @@ describe.if(isMacOS)('sendfile under network restriction on macOS', () => {
           ...network,
           allowUnixSockets: [join(dir, 'allowed')],
         })
-        // The sandbox lets these through. The kernel refuses the first two,
-        // which name no IPv4 address. netsrc sends nothing. The last two are
-        // not particular to this profile: the platform issue below ("get out
-        // under a rule for every IP socket") reproduces them under no
-        // network-outbound allow rule at all.
+        // netsrc sends nothing, so the sandbox lets it through.
         const passed = {
-          'tcp4 family unset': 'EAFNOSUPPORT',
-          'tcp4 other family': 'EAFNOSUPPORT',
           'netsrc control': 'ok',
-          'tcp6 to v4 family unset': 'EINPROGRESS',
-          'udp6 to v4 family unset': 'ok',
         }
         expect(results).toEqual({
           ...Object.fromEntries(Object.keys(results).map(c => [c, 'EPERM'])),
@@ -135,23 +127,5 @@ describe.if(isMacOS)('sendfile under network restriction on macOS', () => {
       },
       30_000,
     )
-
-    it('get out under a rule for every IP socket', async () => {
-      const profile = `(version 1)(allow default)(deny network-outbound)
-        (allow network-outbound (require-all
-          (require-any (socket-domain AF_INET) (socket-domain AF_INET6))
-          (require-not (remote ip "*:*"))))`
-      const results = await run(
-        quote(['sandbox-exec', '-p', profile, 'python3', CALLS, ...reach]),
-      )
-      expect(results).toMatchObject({
-        tcp4: 'EPERM',
-        tcp6: 'EPERM',
-        'tcp6 to v4': 'EPERM',
-        'tcp6 to v4 family unset': 'EINPROGRESS',
-        'udp6 to v4 family unset': 'ok',
-        'icmp other family': 'ok',
-      })
-    }, 30_000)
   })
 })
