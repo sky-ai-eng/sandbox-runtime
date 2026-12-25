@@ -111,7 +111,7 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
     commandId: string,
     script: string,
     edit = (wrapped: string): string => wrapped,
-  ): Promise<void> {
+  ): Promise<string> {
     const wrapped = await SandboxManager.wrapWithSandbox(
       script,
       undefined,
@@ -119,11 +119,14 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
       undefined,
       { commandId },
     )
+    let out = ''
     await new Promise<void>((resolve, reject) => {
-      spawn(edit(wrapped), { shell: true, stdio: 'ignore' })
-        .on('error', reject)
-        .on('exit', () => resolve())
+      const child = spawn(edit(wrapped), { shell: true, stdio: 'pipe' })
+      child.stdout.on('data', d => (out += String(d)))
+      child.stderr.on('data', d => (out += String(d)))
+      child.on('error', reject).on('exit', () => resolve())
     })
+    return out
   }
 
   async function until(done: () => boolean, what: string): Promise<void> {
@@ -230,12 +233,19 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
       id: string,
       edit?: (wrapped: string) => string,
     ): Promise<string[]> => {
-      const script = `python3 -c 'import socket; socket.getaddrinfo("localhost", 80)'; : > '${outside}/${id}'`
-      await runDenied(id, script, edit)
+      const script = `python3 -c 'import socket
+try:
+    socket.getaddrinfo("localhost", 80)
+    print("getaddrinfo-ok")
+except OSError as e:
+    print("getaddrinfo-errno-" + str(e.errno))
+'; : > '${outside}/${id}'`
+      const out = await runDenied(id, script, edit)
       await until(
         () => violationsOf(id).some(l => l.endsWith(`/${id}`)),
         'the denied write that follows the lookup',
       )
+      console.error(`DIAGNOSTIC ${id} child output:`, JSON.stringify(out))
       return violationsOf(id).filter(l => l.includes('network-outbound'))
     }
     expect(await lookUp('lookup')).toEqual([])
@@ -248,10 +258,18 @@ describe.if(isMacOS)('the macOS violation monitor, on the live log', () => {
       expect(wrapped).toContain(rule)
       return wrapped.replace(rule, '')
     })
-    await until(
-      () => violationsOf(id).some(l => l.includes('network-outbound')),
-      'the network-outbound violation from the refused lookup',
-    )
+    try {
+      await until(
+        () => violationsOf(id).some(l => l.includes('network-outbound')),
+        'the network-outbound violation from the refused lookup',
+      )
+    } catch (e) {
+      console.error(
+        `DIAGNOSTIC all violations for ${id}:`,
+        JSON.stringify(violationsOf(id)),
+      )
+      throw e
+    }
     const refused = violationsOf(id).filter(l => l.includes('network-outbound'))
     expect(refused.join('\n')).toMatch(/deny\(1\) network-outbound$/m)
   }, 45_000)
