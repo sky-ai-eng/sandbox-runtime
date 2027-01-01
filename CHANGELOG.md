@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.89](https://github.com/sky-ai-eng/sandbox-runtime/compare/v0.0.88...v0.0.89) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** upgrade node-forge to 1.5.0 ([#64](https://github.com/sky-ai-eng/sandbox-runtime/issues/64)) ([4df3a9c](https://github.com/sky-ai-eng/sandbox-runtime/commit/4df3a9cb3781500e775f36fdc6679997721bc376))
+
 ## [0.0.88](https://github.com/sky-ai-eng/sandbox-runtime/compare/v0.0.87...v0.0.88) (2026-12-25)
 
 
